@@ -461,12 +461,34 @@ def analyze_card_spend(rows: list[dict]) -> dict:
             }
         )
     dining = next((c for c in cats if c["category"] == "Dining / coffee"), None)
+    items = []
+    for r in sorted(
+        spend,
+        key=lambda x: (x.get("date") or "", x.get("description") or ""),
+        reverse=True,
+    ):
+        card_name = r.get("card_name") or "Card"
+        source = r.get("source") or (
+            "checking" if card_name == "Checking / bank" else "card"
+        )
+        items.append(
+            {
+                "date": r.get("date") or "",
+                "description": r.get("description") or "",
+                "amount": round(float(r["amount"]), 2),
+                "category": r.get("category") or "Other",
+                "card_name": card_name,
+                "last4": r.get("last4") or "",
+                "source": source,
+            }
+        )
     return {
         "total": total,
         "count": len(spend),
         "by_category": cats,
         "by_card": cards,
         "merchants": merchants,
+        "items": items,
         "dining_total": dining["amount"] if dining else 0,
         "dining_count": dining["count"] if dining else 0,
     }

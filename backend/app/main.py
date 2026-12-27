@@ -2466,6 +2466,7 @@ def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)
                 "category": cat,
                 "card_name": d.name,
                 "last4": d.last4 or "",
+                "source": "card",
             }
         )
     # Checking / debit from Import (Bank of America CSV, Chase PDF, etc.)
@@ -2490,6 +2491,7 @@ def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)
                 "category": cat,
                 "card_name": "Checking / bank",
                 "last4": "",
+                "source": "checking",
             }
         )
     db.commit()

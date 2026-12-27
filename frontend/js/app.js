@@ -28,6 +28,11 @@
     cardRecurringQ: "",
     cardRecurringKind: "active",
     spendCatFilter: "",
+    homeSpendCat: "",
+    homeSpendSort: "amount",
+    homeSpendGroup: false,
+    spendSort: "amount",
+    spendGroup: false,
   };
 
   const $ = (sel, el = document) => el.querySelector(sel);
@@ -108,7 +113,17 @@
       hideHelp();
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") hideHelp();
+      if (e.key !== "Escape") return;
+      hideHelp();
+      const dash = $("#view-dashboard");
+      const spend = $("#view-spend");
+      if (state.homeSpendCat && dash && dash.classList.contains("active")) {
+        closeHomeSpendDrill();
+        return;
+      }
+      if (state.spendCatFilter && spend && spend.classList.contains("active")) {
+        closeSpendTabDrill();
+      }
     });
     window.addEventListener("scroll", hideHelp, true);
     window.addEventListener("resize", hideHelp);
@@ -1700,19 +1715,127 @@
     }
   }
 
+  const SPEND_COLORS = [
+    "#C8102E",
+    "#f08080",
+    "#58a6ff",
+    "#3fb950",
+    "#d29922",
+    "#a371f7",
+    "#79c0ff",
+    "#ffa657",
+  ];
+
+  function hexToRgba(hex, alpha) {
+    const h = String(hex || "").replace("#", "");
+    if (h.length !== 6) return hex;
+    const n = parseInt(h, 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+  }
+
+  function spendSliceColors(labels, selected, palette) {
+    const colors = palette || SPEND_COLORS;
+    return labels.map((lab, i) => {
+      const base = colors[i % colors.length];
+      if (!selected || lab === selected) return base;
+      return hexToRgba(base, 0.28);
+    });
+  }
+
+  function spendSliceOffset(labels, selected) {
+    return labels.map((lab) => (selected && lab === selected ? 8 : 0));
+  }
+
+  function spendPct(part, whole) {
+    const w = Number(whole) || 0;
+    if (!w) return 0;
+    return Math.round((1000 * (Number(part) || 0)) / w) / 10;
+  }
+
+  function homeSpendRows(cat) {
+    const rows = [];
+    const cal = state.calendar;
+    (cal && cal.days ? cal.days : []).forEach((day) => {
+      (day.items || []).forEach((it) => {
+        if (it.is_income || it.item_type === "balance") return;
+        if (itemCategoryName(it) === cat) {
+          rows.push({ ...it, due_date: day.date, name: it.name });
+        }
+      });
+    });
+    return rows;
+  }
+
+  function sortSpendRows(rows, sortKey, dateKey) {
+    const copy = rows.slice();
+    if (sortKey === "date") {
+      copy.sort((a, b) => String(b[dateKey] || "").localeCompare(String(a[dateKey] || "")));
+    } else {
+      copy.sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+    }
+    return copy;
+  }
+
+  function groupSpendRows(rows, nameKey, dateKey) {
+    const map = new Map();
+    rows.forEach((r) => {
+      const key = String(r[nameKey] || "Unknown").trim() || "Unknown";
+      if (!map.has(key)) {
+        map.set(key, {
+          name: key,
+          amount: 0,
+          count: 0,
+          date: r[dateKey] || "",
+          grouped: true,
+          sample: r,
+        });
+      }
+      const g = map.get(key);
+      g.amount += Number(r.amount || 0);
+      g.count += 1;
+      if (String(r[dateKey] || "") > String(g.date || "")) g.date = r[dateKey] || "";
+    });
+    return [...map.values()];
+  }
+
+  function homeSpendBadges(it) {
+    if (!it) return "";
+    const bits = [];
+    if (it.item_type === "bill") bits.push(`<span class="chip chip-info">bill</span>`);
+    else if (it.item_type === "actual") bits.push(`<span class="chip chip-actual">actual</span>`);
+    else if (it.item_type === "estimate") bits.push(`<span class="chip chip-warning">estimate</span>`);
+    if (it.item_type === "bill" && it.is_paid) bits.push(`<span class="chip chip-success">paid</span>`);
+    const auto = autoPayChip(it);
+    if (auto) bits.push(auto.trim());
+    return bits.length ? ` ${bits.join(" ")}` : "";
+  }
+
+  function renderSpendLegend(host, labels, values, selected, attr) {
+    if (!host) return;
+    const total = values.reduce((s, n) => s + Number(n || 0), 0);
+    if (!labels.length) {
+      host.innerHTML = `<p class="spend-legend-empty">No spending in this view yet.</p>`;
+      return;
+    }
+    host.innerHTML = labels
+      .map((lab, i) => {
+        const val = Number(values[i] || 0);
+        return `<button type="button" class="spend-legend-row${selected === lab ? " is-active" : ""}" ${attr}="${escapeAttr(lab)}" role="listitem">
+          <i style="background:${SPEND_COLORS[i % SPEND_COLORS.length]}"></i>
+          <span class="spend-legend-name">${escapeHtml(lab)}</span>
+          <span class="spend-legend-meta"><span class="spend-legend-amt">${money(val)}</span><span class="spend-legend-pct">${spendPct(val, total)}%</span></span>
+        </button>`;
+      })
+      .join("");
+  }
+
   function renderCharts(m) {
     const catLabels = Object.keys(m.by_category || {});
     const catValues = Object.values(m.by_category || {});
-    const brandColors = [
-      "#C8102E",
-      "#f08080",
-      "#58a6ff",
-      "#3fb950",
-      "#d29922",
-      "#a371f7",
-      "#79c0ff",
-      "#ffa657",
-    ];
+    if (state.homeSpendCat && !catLabels.includes(state.homeSpendCat)) {
+      state.homeSpendCat = "";
+    }
+    const selected = state.homeSpendCat || "";
 
     destroyChart("category");
     destroyChart("income");
@@ -1727,8 +1850,9 @@
             {
               data: catValues.length ? catValues : [1],
               backgroundColor: catLabels.length
-                ? catLabels.map((_, i) => brandColors[i % brandColors.length])
+                ? spendSliceColors(catLabels, selected)
                 : ["#21262d"],
+              offset: catLabels.length ? spendSliceOffset(catLabels, selected) : 0,
               borderWidth: 0,
             },
           ],
@@ -1736,30 +1860,39 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          layout: { padding: 4 },
+          cutout: "62%",
+          layout: { padding: 6 },
           onClick: (_evt, els, chart) => {
             const i = els && els[0] && els[0].index;
             if (i == null) return;
             const label = chart.data.labels[i];
-            if (label && label !== "No expenses") showHomeCategory(label);
+            if (label && label !== "No expenses") {
+              window.setTimeout(() => showHomeCategory(label), 0);
+            }
           },
-          plugins: {
-            legend: {
-              position: "bottom",
-              labels: {
-                color: "#8b949e",
-                boxWidth: 10,
-                font: { size: 10 },
-                padding: 8,
-              },
-              onClick: (_e, item, legend) => {
-                const label = legend.chart.data.labels[item.index];
-                if (label && label !== "No expenses") showHomeCategory(label);
-              },
-            },
-          },
+          plugins: { legend: { display: false } },
         },
       });
+    }
+
+    renderSpendLegend($("#spend-legend"), catLabels, catValues, selected, "data-home-spend-cat");
+    const legend = $("#spend-legend");
+    if (legend) {
+      legend.querySelectorAll("[data-home-spend-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => showHomeCategory(btn.dataset.homeSpendCat));
+      });
+    }
+    const tile = $("#spend-tile");
+    if (tile) tile.classList.toggle("is-drilling", !!selected);
+    const hint = $("#spend-cat-hint");
+    if (hint) hint.hidden = !!selected;
+    if (selected) renderHomeSpendDetail(selected);
+    else {
+      const box = $("#spend-cat-detail");
+      if (box) {
+        box.hidden = true;
+        box.innerHTML = "";
+      }
     }
 
     const incCtx = $("#chart-income");
@@ -1801,43 +1934,64 @@
   }
 
   function showHomeCategory(cat) {
+    if (!cat || cat === "No expenses") return;
+    state.homeSpendCat = state.homeSpendCat === cat ? "" : cat;
+    renderCharts(state.metrics || {});
+  }
+
+  function closeHomeSpendDrill() {
+    if (!state.homeSpendCat) return;
+    state.homeSpendCat = "";
+    renderCharts(state.metrics || {});
+  }
+
+  function renderHomeSpendDetail(cat) {
     const box = $("#spend-cat-detail");
     if (!box) return;
-    const cal = state.calendar;
-    const rows = [];
-    (cal.days || []).forEach((day) => {
-      (day.items || []).forEach((it) => {
-        if (it.is_income || it.item_type === "balance") return;
-        if (itemCategoryName(it) === cat) {
-          rows.push({ ...it, due_date: day.date });
-        }
-      });
-    });
-    rows.sort((a, b) => String(a.due_date).localeCompare(String(b.due_date)));
+    const monthTotal = Object.values((state.metrics && state.metrics.by_category) || {}).reduce(
+      (s, n) => s + Number(n || 0),
+      0
+    );
+    let rows = homeSpendRows(cat);
     const total = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
-    const wrap = $("#chart-category-wrap");
-    const hint = $("#spend-cat-hint");
-    if (wrap) wrap.hidden = true;
-    if (hint) hint.hidden = true;
+    const grouped = !!state.homeSpendGroup;
+    if (grouped) rows = groupSpendRows(rows, "name", "due_date");
+    rows = sortSpendRows(rows, state.homeSpendSort, "due_date");
+    const sort = state.homeSpendSort || "amount";
     box.hidden = false;
     box.innerHTML = `
-      <div class="must-pay-head">
-        <button class="btn btn-outline btn-sm" type="button" id="btn-cat-detail-back">← Back</button>
-        <h3 style="margin:0;font-size:0.95rem">${escapeHtml(cat)}</h3>
-        <div class="must-pay-need">${rows.length} · ${money(total)}</div>
+      <div class="spend-drill-head">
+        <button class="btn btn-outline btn-sm" type="button" id="btn-cat-detail-back">← All categories</button>
+        <div class="spend-drill-crumb"><span class="text-muted">Spend</span><span aria-hidden="true">/</span><strong>${escapeHtml(cat)}</strong></div>
+      </div>
+      <div class="spend-drill-stats">
+        <div><span class="stat-label">Total</span><strong>${money(total)}</strong></div>
+        <div><span class="stat-label">Items</span><strong>${grouped ? rows.reduce((s, r) => s + r.count, 0) : rows.length}</strong></div>
+        <div><span class="stat-label">Of spend</span><strong>${spendPct(total, monthTotal)}%</strong></div>
+      </div>
+      <div class="spend-drill-tools">
+        <button type="button" class="btn btn-ghost btn-sm${sort === "amount" ? " is-active" : ""}" data-home-spend-sort="amount">Highest amount</button>
+        <button type="button" class="btn btn-ghost btn-sm${sort === "date" ? " is-active" : ""}" data-home-spend-sort="date">Date</button>
+        <button type="button" class="btn btn-ghost btn-sm${grouped ? " is-active" : ""}" id="btn-home-spend-group">${grouped ? "Ungroup payees" : "Group payees"}</button>
       </div>
       ${
         rows.length
           ? `<div class="spend-cat-detail-scroll"><div class="table-wrap" style="border:none"><table class="data">
-              <thead><tr><th>Date</th><th>Name</th><th class="num">Amount</th></tr></thead>
+              <thead><tr><th>Date</th><th>Name</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
               <tbody>${rows
-                .map(
-                  (r) => `<tr data-cat-day="${r.due_date}" role="button">
-                    <td>${r.due_date.slice(5)}</td>
-                    <td>${escapeHtml(r.name)}</td>
+                .map((r) => {
+                  const day = grouped ? r.date : r.due_date;
+                  const label = grouped
+                    ? `${escapeHtml(r.name)} <span class="chip chip-brand">${r.count}×</span>`
+                    : `${escapeHtml(r.name)}${homeSpendBadges(r)}`;
+                  const clickable = !grouped && day ? ` data-cat-day="${escapeAttr(day)}" role="button"` : "";
+                  return `<tr${clickable}>
+                    <td>${escapeHtml(String(day || "").slice(5))}</td>
+                    <td><span class="spend-item-name">${label}</span></td>
                     <td class="num">${money(r.amount)}</td>
-                  </tr>`
-                )
+                    <td class="num">${spendPct(r.amount, total)}%</td>
+                  </tr>`;
+                })
                 .join("")}</tbody>
             </table></div></div>`
           : `<p class="form-hint">Nothing in this month for ${escapeHtml(cat)}.</p>`
@@ -1848,6 +2002,19 @@
     box.querySelectorAll("[data-cat-day]").forEach((tr) => {
       tr.addEventListener("click", () => openDayExpand(tr.dataset.catDay, true));
     });
+    box.querySelectorAll("[data-home-spend-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.homeSpendSort = btn.dataset.homeSpendSort;
+        renderHomeSpendDetail(cat);
+      });
+    });
+    const groupBtn = $("#btn-home-spend-group");
+    if (groupBtn) {
+      groupBtn.addEventListener("click", () => {
+        state.homeSpendGroup = !state.homeSpendGroup;
+        renderHomeSpendDetail(cat);
+      });
+    }
     const go = $("#btn-cat-to-spend");
     if (go) {
       go.addEventListener("click", () => {
@@ -1855,14 +2022,8 @@
         setView("spend");
       });
     }
-    const back = () => {
-      box.hidden = true;
-      box.innerHTML = "";
-      if (wrap) wrap.hidden = false;
-      if (hint) hint.hidden = false;
-    };
     const backBtn = $("#btn-cat-detail-back");
-    if (backBtn) backBtn.addEventListener("click", back);
+    if (backBtn) backBtn.addEventListener("click", closeHomeSpendDrill);
   }
 
   function destroyChart(key) {
@@ -3326,6 +3487,90 @@
     renderSpendView();
   }
 
+  function spendTabBadges(it) {
+    if (!it) return "";
+    if (it.source === "checking") return ` <span class="chip chip-actual">checking</span>`;
+    const card = it.card_name ? escapeHtml(it.card_name) : "card";
+    return ` <span class="chip chip-info">${card}</span>`;
+  }
+
+  function toggleSpendTabCat(cat) {
+    if (!cat) return;
+    state.spendCatFilter = state.spendCatFilter === cat ? "" : cat;
+    renderSpendView();
+  }
+
+  function closeSpendTabDrill() {
+    if (!state.spendCatFilter) return;
+    state.spendCatFilter = "";
+    if ($("#view-spend") && $("#view-spend").classList.contains("active")) renderSpendView();
+  }
+
+  function renderSpendTabDetail(cat, data) {
+    const box = $("#spend-tab-detail");
+    if (!box) return;
+    const totalSpend = Number(data.total || 0);
+    let rows = (data.items || []).filter((it) => (it.category || "Other") === cat);
+    const total = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const grouped = !!state.spendGroup;
+    if (grouped) rows = groupSpendRows(rows, "description", "date");
+    rows = sortSpendRows(rows, state.spendSort, "date");
+    const sort = state.spendSort || "amount";
+    const itemCount = grouped ? rows.reduce((s, r) => s + r.count, 0) : rows.length;
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="spend-drill-head">
+        <button class="btn btn-outline btn-sm" type="button" id="btn-spend-tab-back">← All categories</button>
+        <div class="spend-drill-crumb"><span class="text-muted">Spend</span><span aria-hidden="true">/</span><strong>${escapeHtml(cat)}</strong></div>
+      </div>
+      <div class="spend-drill-stats">
+        <div><span class="stat-label">Total</span><strong>${money(total)}</strong></div>
+        <div><span class="stat-label">Items</span><strong>${itemCount}</strong></div>
+        <div><span class="stat-label">Of spend</span><strong>${spendPct(total, totalSpend)}%</strong></div>
+      </div>
+      <div class="spend-drill-tools">
+        <button type="button" class="btn btn-ghost btn-sm${sort === "amount" ? " is-active" : ""}" data-spend-tab-sort="amount">Highest amount</button>
+        <button type="button" class="btn btn-ghost btn-sm${sort === "date" ? " is-active" : ""}" data-spend-tab-sort="date">Date</button>
+        <button type="button" class="btn btn-ghost btn-sm${grouped ? " is-active" : ""}" id="btn-spend-tab-group">${grouped ? "Ungroup payees" : "Group payees"}</button>
+      </div>
+      ${
+        rows.length
+          ? `<div class="spend-cat-detail-scroll"><div class="table-wrap" style="border:none"><table class="data">
+              <thead><tr><th>Date</th><th>Merchant</th><th class="num">Amount</th><th class="num">Share</th></tr></thead>
+              <tbody>${rows
+                .map((r) => {
+                  const day = grouped ? r.date : r.date;
+                  const label = grouped
+                    ? `${escapeHtml(r.name)} <span class="chip chip-brand">${r.count}×</span>`
+                    : `${escapeHtml(r.description || r.name || "")}${spendTabBadges(r)}`;
+                  return `<tr>
+                    <td>${escapeHtml(String(day || "").slice(5) || "—")}</td>
+                    <td><span class="spend-item-name">${label}</span></td>
+                    <td class="num">${money(r.amount)}</td>
+                    <td class="num">${spendPct(r.amount, total)}%</td>
+                  </tr>`;
+                })
+                .join("")}</tbody>
+            </table></div></div>`
+          : `<p class="form-hint">No charges in ${escapeHtml(cat)}.</p>`
+      }`;
+    box.querySelectorAll("[data-spend-tab-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.spendSort = btn.dataset.spendTabSort;
+        renderSpendView();
+      });
+    });
+    const groupBtn = $("#btn-spend-tab-group");
+    if (groupBtn) {
+      groupBtn.addEventListener("click", () => {
+        state.spendGroup = !state.spendGroup;
+        renderSpendView();
+      });
+    }
+    const backBtn = $("#btn-spend-tab-back");
+    if (backBtn) backBtn.addEventListener("click", closeSpendTabDrill);
+  }
+
   function renderSpendView() {
     const data = state.spendData || {};
     const filter = (state.spendCatFilter || "").trim();
@@ -3352,11 +3597,7 @@
             .join("")
         : `<tr><td colspan="4" class="text-muted">Upload card PDFs under Cards first.</td></tr>`;
       catBody.querySelectorAll("[data-spend-cat]").forEach((tr) => {
-        tr.addEventListener("click", () => {
-          state.spendCatFilter =
-            state.spendCatFilter === tr.dataset.spendCat ? "" : tr.dataset.spendCat;
-          renderSpendView();
-        });
+        tr.addEventListener("click", () => toggleSpendTabCat(tr.dataset.spendCat));
       });
     }
     const cardBody = $("#spend-card-table tbody");
@@ -3405,52 +3646,67 @@
     }
     if (filterBar) {
       filterBar.innerHTML = filter
-        ? `Showing <strong>${escapeHtml(filter)}</strong>. <button type="button" class="btn btn-ghost btn-sm" id="btn-spend-clear">Show all</button>`
-        : "Tap a category (or a pie slice) to filter merchants.";
+        ? `Showing <strong>${escapeHtml(filter)}</strong>. <button type="button" class="btn btn-ghost btn-sm" id="btn-spend-clear">← All categories</button>`
+        : "Tap a category (or a pie slice) to see the charges.";
       const clr = $("#btn-spend-clear");
       if (clr) {
-        clr.addEventListener("click", () => {
-          state.spendCatFilter = "";
-          renderSpendView();
-        });
+        clr.addEventListener("click", closeSpendTabDrill);
+      }
+    }
+    const catLabels = (data.by_category || []).map((c) => c.category);
+    const catVals = (data.by_category || []).map((c) => c.amount);
+    renderSpendLegend($("#spend-tab-legend"), catLabels, catVals, filter, "data-spend-tab-cat");
+    const tabLegend = $("#spend-tab-legend");
+    if (tabLegend) {
+      tabLegend.querySelectorAll("[data-spend-tab-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => toggleSpendTabCat(btn.dataset.spendTabCat));
+      });
+    }
+    const catCard = $("#spend-cat-card");
+    if (catCard) catCard.classList.toggle("is-drilling", !!filter);
+    const tabHint = $("#spend-tab-hint");
+    if (tabHint) tabHint.hidden = !!filter;
+    if (filter) renderSpendTabDetail(filter, data);
+    else {
+      const detail = $("#spend-tab-detail");
+      if (detail) {
+        detail.hidden = true;
+        detail.innerHTML = "";
       }
     }
     if (typeof Chart !== "undefined") {
-      const catLabels = (data.by_category || []).map((c) => c.category);
-      const catVals = (data.by_category || []).map((c) => c.amount);
       const cardLabels = (data.by_card || []).map((c) => c.name);
       const cardVals = (data.by_card || []).map((c) => c.amount);
-      const palette = ["#58a6ff", "#3fb950", "#d29922", "#a371f7", "#f85149", "#79c0ff", "#ea60d8", "#8b949e"];
       const catEl = document.getElementById("chart-spend-cat");
       const cardEl = document.getElementById("chart-spend-card");
       if (spendCatChart) spendCatChart.destroy();
       if (spendCardChart) spendCardChart.destroy();
+      spendCatChart = null;
+      spendCardChart = null;
       if (catEl && catLabels.length) {
         spendCatChart = new Chart(catEl, {
           type: "doughnut",
           data: {
             labels: catLabels,
-            datasets: [{ data: catVals, backgroundColor: catLabels.map((_, i) => palette[i % palette.length]) }],
+            datasets: [
+              {
+                data: catVals,
+                backgroundColor: spendSliceColors(catLabels, filter),
+                offset: spendSliceOffset(catLabels, filter),
+                borderWidth: 0,
+              },
+            ],
           },
           options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "62%",
             onClick: (_evt, els, chart) => {
               const i = els && els[0] && els[0].index;
               if (i == null) return;
-              const label = chart.data.labels[i];
-              state.spendCatFilter = state.spendCatFilter === label ? "" : label;
-              renderSpendView();
+              window.setTimeout(() => toggleSpendTabCat(chart.data.labels[i]), 0);
             },
-            plugins: {
-              legend: {
-                position: "bottom",
-                labels: { color: "#8b949e", boxWidth: 12 },
-                onClick: (_e, item, legend) => {
-                  const label = legend.chart.data.labels[item.index];
-                  state.spendCatFilter = state.spendCatFilter === label ? "" : label;
-                  renderSpendView();
-                },
-              },
-            },
+            plugins: { legend: { display: false } },
           },
         });
       }
@@ -3459,9 +3715,20 @@
           type: "doughnut",
           data: {
             labels: cardLabels,
-            datasets: [{ data: cardVals, backgroundColor: cardLabels.map((_, i) => palette[i % palette.length]) }],
+            datasets: [
+              {
+                data: cardVals,
+                backgroundColor: cardLabels.map((_, i) => SPEND_COLORS[i % SPEND_COLORS.length]),
+                borderWidth: 0,
+              },
+            ],
           },
-          options: { plugins: { legend: { position: "bottom", labels: { color: "#8b949e", boxWidth: 12 } } } },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: "62%",
+            plugins: { legend: { position: "bottom", labels: { color: "#8b949e", boxWidth: 12 } } },
+          },
         });
       }
     }
