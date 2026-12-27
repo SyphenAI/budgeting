@@ -1152,7 +1152,17 @@ table.data input::placeholder {
 }
 .goal-badge.on { background: var(--success-dim); color: var(--success); border: 1px solid var(--success-border); }
 .goal-badge.off { background: var(--warning-dim); color: var(--warning); border: 1px solid var(--warning-border); }
-.goal-actions { display: flex; gap: 0.5rem; margin-top: 0.35rem; }
+.goal-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.35rem; align-items: center; }
+.btn-cal-on {
+  border-radius: var(--radius-pill);
+  background: var(--success);
+  color: #0d1117;
+  border-color: var(--success);
+}
+.btn-success:hover:not(:disabled) {
+  filter: brightness(1.08);
+  color: #0d1117;
+}
 
 /* Debt plan results */
 .plan-summary {

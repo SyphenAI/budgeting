@@ -2804,11 +2804,17 @@
               c.last4 && !String(c.name || "").includes(String(c.last4))
                 ? `…${escapeHtml(c.last4)}`
                 : "";
+            const onCal = !!c.min_on_calendar;
+            const calBtn = onCal
+              ? `<button class="btn btn-success btn-sm btn-cal-on" type="button" data-card-min="${c.id}" aria-pressed="true" title="This minimum payment is already on the calendar. Click to update the amount.">✓ On calendar</button>`
+              : `<button class="btn btn-outline btn-sm" type="button" data-card-min="${c.id}" aria-pressed="false" title="Add this card's minimum payment to the calendar as a monthly bill.">Put pay on calendar</button>`;
             const actions = isViewer()
-              ? ""
+              ? onCal
+                ? `<div class="goal-actions"><span class="chip chip-success" aria-label="Minimum payment is on the calendar">✓ On calendar</span></div>`
+                : ""
               : `<div class="goal-actions">
                   <button class="btn btn-outline btn-sm" type="button" data-card-edit="${c.id}">Edit</button>
-                  <button class="btn btn-outline btn-sm" type="button" data-card-min="${c.id}">Put pay on calendar</button>
+                  ${calBtn}
                   <button class="btn btn-ghost btn-sm" type="button" data-go-debts="1">Open Debt plan</button>
                 </div>`;
             const dueVal = c.due_date || "";
@@ -2861,13 +2867,26 @@
           .join("");
         list.querySelectorAll("[data-card-min]").forEach((btn) => {
           btn.addEventListener("click", async () => {
+            btn.disabled = true;
             try {
               const res = await api(`/api/cards/${btn.dataset.cardMin}/min-to-calendar`, {
                 method: "POST",
               });
+              if (!res.on_calendar && res.created === false && /no minimum payment/i.test(res.message || "")) {
+                alert(res.message);
+                btn.disabled = false;
+                return;
+              }
+              btn.classList.remove("btn-outline");
+              btn.classList.add("btn-success", "btn-cal-on");
+              btn.setAttribute("aria-pressed", "true");
+              btn.title = "This minimum payment is already on the calendar. Click to update the amount.";
+              btn.textContent = "✓ On calendar";
               alert(res.message || "Added to calendar.");
+              await refreshCards();
               await refreshDashboard().catch(() => {});
             } catch (ex) {
+              btn.disabled = false;
               alert(ex.message);
             }
           });
