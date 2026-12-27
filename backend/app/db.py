@@ -8,6 +8,11 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 DATA_DIR = Path(os.environ.get("BUDGET_DATA_DIR", Path(__file__).resolve().parents[2] / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+if not os.access(DATA_DIR, os.W_OK):
+    raise RuntimeError(
+        f"Cannot write to data folder {DATA_DIR}. "
+        "If you are using Docker, make that folder writable by uid 10001."
+    )
 
 DB_PATH = DATA_DIR / "budget.db"
 DATABASE_URL = f"sqlite:///{DB_PATH}"

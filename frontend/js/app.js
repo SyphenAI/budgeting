@@ -249,11 +249,17 @@
     return ((state.user && state.user.role) || "").toLowerCase() === "viewer";
   }
 
+  function canManageBackupFile() {
+    const role = ((state.user && state.user.role) || "").toLowerCase();
+    return role === "owner" || role === "partner" || role === "admin";
+  }
+
   const VIEWER_WRITE_VIEWS = new Set(["input", "paystub", "import"]);
 
   function applyViewerMode() {
     const viewer = isViewer();
     document.body.classList.toggle("role-viewer", viewer);
+    document.body.classList.toggle("role-no-backup-file", !canManageBackupFile());
     if (viewer) {
       const active = $(".nav-btn.active");
       const view = active && active.dataset.view;
@@ -352,6 +358,7 @@
     state.user = null;
     localStorage.removeItem("budget_token");
     document.body.classList.remove("role-viewer");
+    document.body.classList.remove("role-no-backup-file");
     showPasswordGate(false);
     showApp(false);
   }
@@ -3636,13 +3643,23 @@
       if (!st.check_ok) msgEl.classList.add("is-error");
       else if (st.update_available) msgEl.classList.add("is-ready");
       else msgEl.classList.add("is-ok");
+      const updaterOff = st.updater_enabled === false;
+      const helpEl = $("#update-help");
       if (applyBtn) {
-        applyBtn.disabled = !st.can_update;
-        if (!st.can_update) {
+        applyBtn.hidden = updaterOff;
+        applyBtn.disabled = updaterOff || !st.can_update;
+        if (updaterOff) {
+          applyBtn.title = "In-app updates are turned off on this install.";
+        } else if (!st.can_update) {
           applyBtn.title = "Ask the person who set up this app to tap Update now.";
         } else {
           applyBtn.title = "Download the latest from GitHub. Your budget stays here.";
         }
+      }
+      const checkBtn = $("#btn-update-check");
+      if (checkBtn) checkBtn.hidden = updaterOff;
+      if (helpEl) {
+        helpEl.hidden = updaterOff;
       }
     } catch (ex) {
       currentEl.textContent = "Could not read the version on this computer.";

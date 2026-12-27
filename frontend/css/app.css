@@ -1426,6 +1426,10 @@ tr.import-dup td { background: rgba(210, 153, 34, 0.08); }
 body.role-viewer .viewer-only { display: block; }
 body.role-viewer .viewer-only-flex { display: flex; }
 body.role-viewer .write-only { display: none !important; }
+body.role-no-backup-file .backup-admin-only { display: none !important; }
+#btn-update-apply[hidden],
+#btn-update-check[hidden],
+#update-help[hidden] { display: none !important; }
 body.role-viewer .day-actions,
 body.role-viewer .day-actions-col,
 body.role-viewer .goal-actions {

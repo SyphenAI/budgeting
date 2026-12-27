@@ -114,6 +114,22 @@ from .updater import (
     running_in_docker,
     schedule_restart,
 )
+from .security import (
+    BACKUP_ROLE_DETAIL,
+    DOCS_SECURITY_HEADERS,
+    MAX_IMPORT_BYTES,
+    MAX_RESTORE_BYTES,
+    MUST_CHANGE_PASSWORD_ALLOWED_PATHS,
+    MUST_CHANGE_PASSWORD_DETAIL,
+    SECURITY_HEADERS,
+    can_manage_backup_file,
+    docs_enabled,
+    read_upload_limited,
+    reject_oversized_content_length,
+    request_path,
+    require_new_password,
+    updater_disabled,
+)
 
 pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -140,7 +156,23 @@ ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / "frontend"
 BRAND = ROOT / "brand"
 
-app = FastAPI(title="Household Money", version=read_local_version())
+_DOCS_ENABLED = docs_enabled()
+app = FastAPI(
+    title="Household Money",
+    version=read_local_version(),
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url="/redoc" if _DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    headers = DOCS_SECURITY_HEADERS if _DOCS_ENABLED else SECURITY_HEADERS
+    for key, value in headers.items():
+        response.headers.setdefault(key, value)
+    return response
 
 
 @app.on_event("startup")
@@ -186,19 +218,33 @@ def current_user(
     user = db.get(User, row.user_id)
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
+    _enforce_must_change_password(request, user)
     _enforce_viewer_readonly(request, user)
     return user
+
+
+def _enforce_must_change_password(request: Request, user: User) -> None:
+    if not bool(getattr(user, "must_change_password", False)):
+        return
+    path = request_path(request)
+    if path not in MUST_CHANGE_PASSWORD_ALLOWED_PATHS:
+        raise HTTPException(status_code=403, detail=MUST_CHANGE_PASSWORD_DETAIL)
 
 
 def _enforce_viewer_readonly(request: Request, user: User) -> None:
     if (user.role or "").strip().lower() != "viewer":
         return
-    path = (request.url.path or "/").rstrip("/") or "/"
+    path = request_path(request)
     method = (request.method or "GET").upper()
     if path in VIEWER_BLOCKED_GET_PATHS:
         raise HTTPException(status_code=403, detail=VIEWER_WRITE_DETAIL)
     if method not in ("GET", "HEAD", "OPTIONS") and path not in VIEWER_SAFE_WRITE_PATHS:
         raise HTTPException(status_code=403, detail=VIEWER_WRITE_DETAIL)
+
+
+def _require_backup_role(user: User) -> None:
+    if not can_manage_backup_file(user.role):
+        raise HTTPException(status_code=403, detail=BACKUP_ROLE_DETAIL)
 
 
 def _session_token_from_header(authorization: Optional[str]) -> Optional[str]:
@@ -320,9 +366,7 @@ def change_password(
     """Change own password. Clears first-login must_change_password flag."""
     if not pwd.verify(body.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is wrong")
-    new_pw = body.new_password.strip()
-    if len(new_pw) < 4:
-        raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
+    new_pw = require_new_password(body.new_password)
     if new_pw == body.current_password:
         raise HTTPException(status_code=400, detail="Pick a new password different from the current one")
     # Discourage leaving the default install password
@@ -370,9 +414,7 @@ def recover_password(body: RescueResetRequest, db: Session = Depends(get_db)):
             status_code=400,
             detail="That rescue code did not match. Check the letters and try again.",
         )
-    new_pw = body.new_password.strip()
-    if len(new_pw) < 4:
-        raise HTTPException(status_code=400, detail="New password must be at least 4 characters")
+    new_pw = require_new_password(body.new_password)
     user = None
     if body.username and body.username.strip():
         uname = body.username.strip().lower()
@@ -1066,6 +1108,7 @@ def backup_local_now(user: User = Depends(current_user)):
 @app.get("/api/backup")
 def backup_download(user: User = Depends(current_user)):
     """Download the local SQLite database (budget data)."""
+    _require_backup_role(user)
     from .db import DB_PATH
 
     if not DB_PATH.exists():
@@ -1092,13 +1135,16 @@ def backup_download(user: User = Depends(current_user)):
 
 @app.post("/api/restore")
 async def restore_backup(
+    request: Request,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
 ):
     """Replace local database with an uploaded .db backup. Use carefully."""
+    _require_backup_role(user)
     from .db import DB_PATH, engine
 
-    raw = await file.read()
+    reject_oversized_content_length(request, MAX_RESTORE_BYTES)
+    raw = await read_upload_limited(file, MAX_RESTORE_BYTES)
     if len(raw) < 100 or raw[:15] != b"SQLite format 3":
         # SQLite header is "SQLite format 3\000"
         if not raw.startswith(b"SQLite format 3"):
@@ -1855,12 +1901,14 @@ def mark_debt_paid(
 
 @app.post("/api/cards/preview")
 async def cards_preview(
+    request: Request,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """Read a credit-card PDF. Does not save. Does not touch the calendar."""
-    raw = await file.read()
+    reject_oversized_content_length(request, MAX_IMPORT_BYTES)
+    raw = await read_upload_limited(file, MAX_IMPORT_BYTES)
     if not raw:
         raise HTTPException(status_code=400, detail="Empty file")
     try:
@@ -2873,6 +2921,7 @@ def _job_out(row: JobPay) -> JobPayOut:
 
 @app.post("/api/paystub/parse")
 async def paystub_parse(
+    request: Request,
     file: UploadFile = File(...),
     user: User = Depends(current_user),
 ):
@@ -2884,7 +2933,8 @@ async def paystub_parse(
     if not (name.endswith(".pdf") or (file.content_type or "").endswith("pdf")):
         # still try if content looks like pdf
         pass
-    raw = await file.read()
+    reject_oversized_content_length(request, MAX_IMPORT_BYTES)
+    raw = await read_upload_limited(file, MAX_IMPORT_BYTES)
     if not raw:
         raise HTTPException(status_code=400, detail="Empty file")
     if not raw[:8].startswith(b"%PDF") and not name.endswith(".pdf"):
@@ -3112,6 +3162,7 @@ def list_import_banks(user: User = Depends(current_user)):
 
 @app.post("/api/import/statement", response_model=StatementParseResponse)
 async def import_statement(
+    request: Request,
     file: UploadFile = File(...),
     commit: bool = Query(default=False),
     bank: str = Query(default="auto"),
@@ -3122,7 +3173,8 @@ async def import_statement(
     Parse bank activity CSV or Chase PDF statements.
     PDF path is local text extract only (no OCR).
     """
-    raw = await file.read()
+    reject_oversized_content_length(request, MAX_IMPORT_BYTES)
+    raw = await read_upload_limited(file, MAX_IMPORT_BYTES)
     if not raw:
         raise HTTPException(status_code=400, detail="Empty file")
 
@@ -3413,6 +3465,8 @@ def app_version():
 
 
 def _can_update(user: User) -> bool:
+    if updater_disabled():
+        return False
     return user.role in ("owner", "admin", "partner")
 
 
@@ -3420,6 +3474,21 @@ def _can_update(user: User) -> bool:
 def update_status(user: User = Depends(current_user)):
     """Plain-language status for the Household settings Update button."""
     current = read_local_version()
+    if updater_disabled():
+        return {
+            "current": current,
+            "latest": None,
+            "update_available": False,
+            "can_update": False,
+            "updater_enabled": False,
+            "in_docker": running_in_docker(),
+            "check_ok": True,
+            "check_error": "",
+            "message": (
+                "In-app updates are turned off on this install. "
+                "Replace the container image to upgrade. Your budget stays in the data folder."
+            ),
+        }
     latest = None
     check_ok = True
     check_error = ""
@@ -3456,6 +3525,7 @@ def update_status(user: User = Depends(current_user)):
         "latest": latest,
         "update_available": available,
         "can_update": _can_update(user),
+        "updater_enabled": True,
         "in_docker": running_in_docker(),
         "check_ok": check_ok,
         "check_error": check_error,
@@ -3466,6 +3536,11 @@ def update_status(user: User = Depends(current_user)):
 @app.post("/api/update/apply")
 def update_apply(user: User = Depends(current_user)):
     """Download the official app and replace program files. Keeps the data folder."""
+    if updater_disabled():
+        raise HTTPException(
+            status_code=403,
+            detail="In-app updates are turned off on this install. Replace the container image to upgrade.",
+        )
     if not _can_update(user):
         raise HTTPException(
             status_code=403,

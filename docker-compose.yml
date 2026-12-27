@@ -1,3 +1,8 @@
+# Windows / Docker Desktop: keep the project folder mounted so Household → Update
+# can write new program files. The image runs as uid 10001; Docker Desktop maps
+# bind-mount writes. On Linux, run: sudo chown -R 10001:10001 data
+# For a Synology NAS, use docker-compose.synology.yml instead
+# (data-only mount, updater off, read-only root, non-root user).
 services:
   budget:
     build: .

@@ -26,12 +26,12 @@ class LoginResponse(BaseModel):
 
 class PasswordChangeRequest(BaseModel):
     current_password: str = Field(min_length=1)
-    new_password: str = Field(min_length=4, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
 
 
 class RescueResetRequest(BaseModel):
     rescue_code: str = Field(min_length=8, max_length=64)
-    new_password: str = Field(min_length=4, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
     username: Optional[str] = None
 
 
@@ -472,7 +472,7 @@ class MemberOut(BaseModel):
 
 class MemberCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64)
-    password: str = Field(min_length=4, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
     display_name: str = Field(default="", max_length=120)
     # owner = full control; partner = same day-to-day for spouse;
     # member = money edits; viewer = read-only

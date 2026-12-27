@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -101,11 +102,40 @@ def _should_skip_file(name: str) -> bool:
     return False
 
 
+def _zipinfo_is_symlink(info: zipfile.ZipInfo) -> bool:
+    mode = (info.external_attr >> 16) & 0xFFFF
+    return stat.S_ISLNK(mode)
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    """Extract a zip without path traversal or symlink members."""
+    dest = dest.resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    for info in zf.infolist():
+        raw_name = (info.filename or "").replace("\\", "/")
+        if not raw_name or raw_name.endswith("/"):
+            continue
+        member = Path(raw_name)
+        if member.is_absolute() or raw_name.startswith("/") or ".." in member.parts:
+            raise RuntimeError("The update archive has an unsafe path.")
+        if _zipinfo_is_symlink(info):
+            raise RuntimeError("The update archive contains a symlink.")
+        target = (dest / raw_name).resolve()
+        if dest != target and dest not in target.parents:
+            raise RuntimeError("The update archive has an unsafe path.")
+    zf.extractall(dest)
+    for extracted in dest.rglob("*"):
+        if extracted.is_symlink():
+            raise RuntimeError("The update archive contains a symlink.")
+
+
 def _copy_tree(src: Path, dst: Path) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
         name = item.name
         target = dst / name
+        if item.is_symlink():
+            raise RuntimeError("The update archive contains a symlink.")
         if item.is_dir():
             if _should_skip_dir(name):
                 continue
@@ -113,7 +143,7 @@ def _copy_tree(src: Path, dst: Path) -> None:
         else:
             if _should_skip_file(name):
                 continue
-            shutil.copy2(item, target)
+            shutil.copy2(item, target, follow_symlinks=False)
 
 
 def _find_extracted_app(extract_dir: Path) -> Path:
@@ -146,7 +176,7 @@ def apply_update(root: Path | None = None) -> str:
             raise last_err
         extract_dir.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(extract_dir)
+            _safe_extract_zip(zf, extract_dir)
         src = _find_extracted_app(extract_dir)
         _copy_tree(src, dest)
 
