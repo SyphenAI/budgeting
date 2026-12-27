@@ -81,7 +81,7 @@ You should see a sign-in page.
 | Username | `admin` |
 | Password | `admin` |
 
-The app will make you **change the password**. Pick something only your household knows. Four characters is the minimum; longer is better.
+The app will make you **change the password**. Pick something only your household knows. Twelve characters is the minimum; longer is better.
 
 It will also show a **rescue code** (a string of letters). **Write it on paper** and keep it with other household papers.
 
@@ -226,3 +226,20 @@ Set the first payday on Recurring / Pay stub. Deletes of dates *before* that fir
 ## For the person who set this up
 
 Family members only need Docker Desktop and the Start / Stop files. The Python `install.bat` path is for you, not for them.
+
+### Synology NAS (Container Manager)
+
+On a Synology RS1219+ (or similar amd64 DSM 7.2 box), use the hardened Compose file. It mounts only `./data`, turns off the in-app updater, and runs as a non-root user with a read-only root filesystem.
+
+1. Copy this folder onto the NAS.
+2. In SSH or Task Scheduler:
+
+```
+mkdir -p data
+sudo chown -R 10001:10001 data
+docker compose -f docker-compose.synology.yml up --build -d
+```
+
+3. Open `http://<nas-ip>:50100`, sign in as `admin` / `admin`, and set a password of at least 12 characters.
+
+Upgrade later by replacing the image and running the same Compose command again. Budget numbers stay in `data/`.

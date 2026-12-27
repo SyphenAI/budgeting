@@ -14,3 +14,6 @@ tmp
 temp
 samples
 *.md
+tests
+backend/requirements-dev.txt
+.pytest_cache

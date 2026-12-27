@@ -1,0 +1,40 @@
+# Synology Container Manager (DSM 7.2+) — RS1219+ / amd64
+# Mounts only the budget data folder. In-app updates stay off; upgrade by
+# replacing the image. The container runs as uid 10001 with a read-only root.
+#
+#   mkdir -p data
+#   sudo chown -R 10001:10001 data
+#   docker compose -f docker-compose.synology.yml up --build -d
+#
+# Then open http://<nas-ip>:50100
+services:
+  budget:
+    build: .
+    ports:
+      - "50100:50100"
+    environment:
+      BUDGET_IN_DOCKER: "1"
+      BUDGET_DISABLE_UPDATER: "1"
+      BUDGET_DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:50100/', timeout=3)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
