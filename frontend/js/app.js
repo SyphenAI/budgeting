@@ -23,6 +23,7 @@
     importDebts: [], // { key, name, apr, balance, min_payment }
     subs: null,
     cardPreview: null,
+    cardBatch: [],
     cardRecurring: [],
     cardRecurringQ: "",
     cardRecurringKind: "active",
@@ -2799,7 +2800,10 @@
           .map((c) => {
             const due = c.due_date ? `Due ${c.due_date}` : "No due date yet";
             const stmt = c.statement_date ? `Statement ${c.statement_date}` : "";
-            const last4 = c.last4 ? `…${escapeHtml(c.last4)}` : "";
+            const last4 =
+              c.last4 && !String(c.name || "").includes(String(c.last4))
+                ? `…${escapeHtml(c.last4)}`
+                : "";
             const actions = isViewer()
               ? ""
               : `<div class="goal-actions">
@@ -3136,6 +3140,150 @@
             .join("")
         : `<tr><td colspan="4" class="text-muted">No individual charges parsed — totals above can still be saved.</td></tr>`;
     }
+  }
+
+  function hideCardPreviewPanels() {
+    const single = $("#card-preview-box");
+    const batch = $("#card-batch-box");
+    if (single) single.style.display = "none";
+    if (batch) batch.style.display = "none";
+  }
+
+  function cardBatchSortDate(row) {
+    const s = (row && row.data && row.data.summary) || {};
+    return s.statement_date || s.due_date || "";
+  }
+
+  function cardBatchGroupKey(row) {
+    const s = (row && row.data && row.data.summary) || {};
+    const last4 = String(s.last4 || "").trim().slice(-4);
+    if (last4) return `last4:${last4}`;
+    if (row && row.data && row.data.matched_debt_id) return `debt:${row.data.matched_debt_id}`;
+    return `name:${String(s.card_name || row.filename || "").trim().toLowerCase()}`;
+  }
+
+  function orderCardBatchForApply(rows) {
+    const grouped = new Map();
+    const order = [];
+    rows.forEach((row, idx) => {
+      const key = cardBatchGroupKey(row);
+      if (!grouped.has(key)) {
+        grouped.set(key, []);
+        order.push(key);
+      }
+      grouped.get(key).push({ row, idx, date: cardBatchSortDate(row) || "0000-00-00" });
+    });
+    const out = [];
+    order.forEach((key) => {
+      grouped
+        .get(key)
+        .sort((a, b) => (a.date === b.date ? a.idx - b.idx : a.date < b.date ? -1 : 1))
+        .forEach((item) => out.push(item.row));
+    });
+    return out;
+  }
+
+  function batchMoneyInput(idx, field, value, missing) {
+    const shown = value != null && value !== "" ? Number(value) : "";
+    const hint = missing ? ' placeholder="Needed"' : "";
+    return `<input class="input-money" type="number" min="0" step="0.01" data-batch-idx="${idx}" data-batch-field="${escapeAttr(field)}" value="${shown === "" ? "" : escapeAttr(shown)}"${hint} />`;
+  }
+
+  function renderCardBatch(rows) {
+    state.cardPreview = null;
+    state.cardBatch = rows || [];
+    const single = $("#card-preview-box");
+    const box = $("#card-batch-box");
+    const tbody = $("#card-batch-table tbody");
+    if (single) single.style.display = "none";
+    if (!box || !tbody) return;
+    box.style.display = "block";
+    tbody.innerHTML = state.cardBatch
+      .map((row, idx) => {
+        if (!row.ok) {
+          return `<tr>
+            <td></td>
+            <td>${escapeHtml(row.filename || "statement.pdf")}</td>
+            <td colspan="8" class="batch-error">${escapeHtml(row.error || "Could not read this PDF")}</td>
+          </tr>`;
+        }
+        const data = row.data || {};
+        const s = data.summary || {};
+        const cardLabel = `${s.card_name || "Card"}${s.last4 ? " …" + s.last4 : ""}`;
+        const balMissing = s.new_balance == null || s.new_balance === "";
+        const minMissing = s.min_payment == null || s.min_payment === "";
+        const aprMissing = s.apr == null || s.apr === "";
+        const aprVal =
+          s.apr != null && Number(s.apr) > 0
+            ? Number(s.apr)
+            : Number(data.matched_apr) > 0
+              ? Number(data.matched_apr)
+              : "";
+        const minVal =
+          s.min_payment != null
+            ? Number(s.min_payment)
+            : Number(data.matched_min_payment) || "";
+        return `<tr>
+          <td><input type="checkbox" data-batch-include="${idx}" ${row.include === false ? "" : "checked"} /></td>
+          <td>${escapeHtml(row.filename || data.filename || "statement.pdf")}</td>
+          <td>${escapeHtml(cardLabel)}</td>
+          <td>${escapeHtml(s.statement_date || "—")}</td>
+          <td class="num">${balMissing ? batchMoneyInput(idx, "new_balance", s.new_balance, true) : batchMoneyInput(idx, "new_balance", s.new_balance, false)}</td>
+          <td class="num">${minMissing ? batchMoneyInput(idx, "min_payment", minVal, true) : batchMoneyInput(idx, "min_payment", minVal, false)}</td>
+          <td>${escapeHtml(s.due_date || "—")}</td>
+          <td class="num">${aprMissing ? batchMoneyInput(idx, "apr", aprVal, true) : escapeHtml(aprVal !== "" ? Number(aprVal).toFixed(2) + "%" : "—")}${aprMissing ? "" : `<input type="hidden" data-batch-idx="${idx}" data-batch-field="apr" value="${escapeAttr(aprVal)}" />`}</td>
+          <td class="num">${s.interest_charged != null ? money(s.interest_charged) : "—"}</td>
+          <td class="num">${(data.transactions || []).length}</td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function readCardBatchEdits() {
+    $$("#card-batch-table [data-batch-field]").forEach((el) => {
+      const idx = Number(el.dataset.batchIdx);
+      const field = el.dataset.batchField;
+      const row = state.cardBatch[idx];
+      if (!row || !row.ok) return;
+      row.edits = row.edits || {};
+      const num = parseFloat(el.value);
+      row.edits[field] = Number.isFinite(num) ? num : null;
+    });
+    $$("#card-batch-table [data-batch-include]").forEach((el) => {
+      const idx = Number(el.dataset.batchInclude);
+      const row = state.cardBatch[idx];
+      if (row) row.include = !!el.checked;
+    });
+  }
+
+  async function previewOneCardPdf(file) {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/cards/preview", {
+      method: "POST",
+      headers: csrfHeaders(),
+      credentials: "include",
+      body: fd,
+    });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      throw new Error(j.detail || "Could not read PDF");
+    }
+    const data = await res.json();
+    const s = data.summary || {};
+    const hasData =
+      (data.transactions || []).length > 0 ||
+      s.last4 ||
+      s.new_balance != null ||
+      s.min_payment != null ||
+      s.due_date ||
+      s.statement_date ||
+      s.apr != null ||
+      s.interest_charged != null;
+    if (!hasData) {
+      throw new Error("Could not read this as a credit-card statement");
+    }
+    return data;
   }
 
   // ── Debts ───────────────────────────────────────────────────
@@ -5162,31 +5310,54 @@
     const cardPrev = $("#btn-card-preview");
     if (cardPrev) {
       cardPrev.addEventListener("click", async () => {
-        const file = $("#card-stmt-file")?.files?.[0];
+        const files = [...($("#card-stmt-file")?.files || [])];
         const msg = $("#card-preview-msg");
-        if (!file) {
-          if (msg) msg.textContent = "Choose a credit-card PDF first.";
+        if (!files.length) {
+          if (msg) msg.textContent = "Choose one or more credit-card PDFs first.";
           return;
         }
-        if (msg) msg.textContent = "Reading statement…";
-        try {
-          const fd = new FormData();
-          fd.append("file", file);
-          const res = await fetch("/api/cards/preview", {
-            method: "POST",
-            headers: csrfHeaders(),
-            credentials: "include",
-            body: fd,
-          });
-          if (!res.ok) {
-            const j = await res.json().catch(() => ({}));
-            throw new Error(j.detail || "Could not read PDF");
+        hideCardPreviewPanels();
+        state.cardPreview = null;
+        state.cardBatch = [];
+        if (files.length === 1) {
+          if (msg) msg.textContent = "Reading statement…";
+          try {
+            const data = await previewOneCardPdf(files[0]);
+            renderCardPreview(data);
+            if (msg) msg.textContent = data.message || "Check the totals, then save.";
+          } catch (ex) {
+            if (msg) msg.textContent = ex.message;
           }
-          const data = await res.json();
-          renderCardPreview(data);
-          if (msg) msg.textContent = data.message || "Check the totals, then save.";
-        } catch (ex) {
-          if (msg) msg.textContent = ex.message;
+          return;
+        }
+        const rows = [];
+        for (let i = 0; i < files.length; i++) {
+          if (msg) msg.textContent = `Reading ${i + 1} of ${files.length} statements…`;
+          try {
+            const data = await previewOneCardPdf(files[i]);
+            rows.push({
+              ok: true,
+              include: true,
+              filename: files[i].name,
+              data,
+              edits: {},
+            });
+          } catch (ex) {
+            rows.push({
+              ok: false,
+              include: false,
+              filename: files[i].name,
+              error: ex.message || "Could not read PDF",
+            });
+          }
+        }
+        renderCardBatch(rows);
+        const okCount = rows.filter((r) => r.ok).length;
+        const failCount = rows.length - okCount;
+        if (msg) {
+          msg.textContent = failCount
+            ? `Read ${okCount} of ${rows.length} statements. ${failCount} could not be read.`
+            : `Read ${okCount} statements. Uncheck any to skip, then save.`;
         }
       });
     }
@@ -5228,10 +5399,87 @@
           });
           if (msg) msg.textContent = data.message || "Saved.";
           state.cardPreview = null;
-          const box = $("#card-preview-box");
-          if (box) box.style.display = "none";
+          hideCardPreviewPanels();
           const file = $("#card-stmt-file");
           if (file) file.value = "";
+          await refreshCards();
+          await refreshDebts().catch(() => {});
+          await refreshDashboard().catch(() => {});
+        } catch (ex) {
+          if (msg) msg.textContent = ex.message;
+        }
+      });
+    }
+    const cardBatchApply = $("#btn-card-batch-apply");
+    if (cardBatchApply) {
+      cardBatchApply.addEventListener("click", async () => {
+        const msg = $("#card-batch-apply-msg");
+        readCardBatchEdits();
+        const selected = (state.cardBatch || []).filter((row) => row.ok && row.include);
+        if (!selected.length) {
+          if (msg) msg.textContent = "Select at least one statement to save.";
+          return;
+        }
+        const ordered = orderCardBatchForApply(selected);
+        const statements = ordered.map((row) => {
+          const data = row.data || {};
+          const s = data.summary || {};
+          const edits = row.edits || {};
+          const balance =
+            edits.new_balance != null
+              ? edits.new_balance
+              : s.new_balance != null
+                ? Number(s.new_balance)
+                : 0;
+          const apr =
+            edits.apr != null
+              ? edits.apr
+              : s.apr != null
+                ? Number(s.apr)
+                : Number(data.matched_apr) || 0;
+          const minPay =
+            edits.min_payment != null
+              ? edits.min_payment
+              : s.min_payment != null
+                ? Number(s.min_payment)
+                : Number(data.matched_min_payment) || 0;
+          return {
+            debt_id: data.matched_debt_id || null,
+            name: s.card_name || "Chase card",
+            last4: s.last4 || "",
+            new_balance: Number.isFinite(balance) ? balance : 0,
+            apr: Number.isFinite(apr) ? apr : 0,
+            min_payment: Number.isFinite(minPay) ? minPay : 0,
+            due_date: s.due_date || null,
+            statement_date: s.statement_date || null,
+            last_interest: Number(s.interest_charged) || 0,
+            transactions: (data.transactions || []).map((t) => ({
+              date: t.date,
+              description: t.description,
+              amount: t.amount,
+              is_credit: !!t.is_credit,
+              category: t.category || "",
+            })),
+            put_min_on_calendar: !!$("#card-batch-put-min")?.checked,
+          };
+        });
+        if (msg) msg.textContent = `Saving ${statements.length} statement${statements.length === 1 ? "" : "s"}…`;
+        try {
+          const data = await api("/api/cards/apply-batch", {
+            method: "POST",
+            json: {
+              statements,
+              put_min_on_calendar: !!$("#card-batch-put-min")?.checked,
+            },
+          });
+          if (msg) msg.textContent = data.message || "Saved.";
+          state.cardBatch = [];
+          hideCardPreviewPanels();
+          const file = $("#card-stmt-file");
+          if (file) file.value = "";
+          const previewMsg = $("#card-preview-msg");
+          if (previewMsg) previewMsg.textContent = data.message || "Saved.";
+          if (msg) msg.textContent = "";
           await refreshCards();
           await refreshDebts().catch(() => {});
           await refreshDashboard().catch(() => {});

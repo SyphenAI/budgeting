@@ -46,6 +46,7 @@ from .schemas import (
     BudgetItemUpdate,
     CalendarDay,
     CalendarResponse,
+    CardApplyBatchRequest,
     CardApplyRequest,
     DebtCreate,
     DebtOut,
@@ -97,7 +98,14 @@ from .categorize import (
 )
 from .seed import ensure_subscription_names, seed_if_empty
 from .subscriptions import summarize_subscriptions
-from .card_statement import analyze_card_spend, find_recurring_charges, parse_card_pdf
+from .card_statement import (
+    analyze_card_spend,
+    card_apply_group_key,
+    card_preview_has_data,
+    find_recurring_charges,
+    order_card_statements_for_apply,
+    parse_card_pdf,
+)
 from .categorize import suggest_category
 from .recurring import (
     RECURRING,
@@ -1966,6 +1974,11 @@ async def cards_preview(
         parsed = parse_card_pdf(raw)
     except Exception as ex:
         raise HTTPException(status_code=400, detail=f"Could not read card PDF: {ex}") from ex
+    if not card_preview_has_data(parsed):
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read this as a credit-card statement",
+        )
     hh = get_household(db)
     last4 = (parsed.get("summary") or {}).get("last4") or ""
     match = None
@@ -2184,14 +2197,8 @@ def _put_loan_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
     }
 
 
-@app.post("/api/cards/apply")
-def cards_apply(
-    body: CardApplyRequest,
-    user: User = Depends(current_user),
-    db: Session = Depends(get_db),
-):
-    """Save statement totals onto a card (feeds Debt plan). Charges stay off the calendar."""
-    hh = get_household(db)
+def _apply_card_statement(db: Session, hh: Household, body: CardApplyRequest) -> dict:
+    """Save one statement onto a card. Newer summaries overwrite older ones."""
     last4 = (body.last4 or "").strip()[-4:]
     debt = None
     if body.debt_id:
@@ -2289,6 +2296,73 @@ def cards_apply(
             f"Saved {debt.name}: balance ${float(debt.balance):,.2f}, "
             f"APR {float(debt.apr):g}%, min ${float(debt.min_payment):,.2f}."
             f"{cal_msg} Charges stay on Cards — not on the calendar."
+        ),
+    }
+
+
+@app.post("/api/cards/apply")
+def cards_apply(
+    body: CardApplyRequest,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Save statement totals onto a card (feeds Debt plan). Charges stay off the calendar."""
+    hh = get_household(db)
+    return _apply_card_statement(db, hh, body)
+
+
+@app.post("/api/cards/apply-batch")
+def cards_apply_batch(
+    body: CardApplyBatchRequest,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Save several card statements. Same-card rows apply oldest to newest."""
+    hh = get_household(db)
+    ordered = order_card_statements_for_apply(list(body.statements))
+    last_index_for_key: dict[str, int] = {}
+    for idx, stmt in enumerate(ordered):
+        last_index_for_key[
+            card_apply_group_key(stmt.last4, stmt.debt_id, stmt.name)
+        ] = idx
+
+    results = []
+    added_total = 0
+    cards_saved: dict[int, str] = {}
+    for idx, stmt in enumerate(ordered):
+        key = card_apply_group_key(stmt.last4, stmt.debt_id, stmt.name)
+        put_cal = bool(body.put_min_on_calendar) and last_index_for_key.get(key) == idx
+        payload = stmt.model_copy(update={"put_min_on_calendar": put_cal})
+        result = _apply_card_statement(db, hh, payload)
+        added_total += int(result.get("added_transactions") or 0)
+        debt = result.get("debt")
+        debt_id = getattr(debt, "id", None) if debt is not None else None
+        debt_name = getattr(debt, "name", None) if debt is not None else None
+        if isinstance(debt, dict):
+            debt_id = debt.get("id")
+            debt_name = debt.get("name")
+        if debt_id:
+            cards_saved[int(debt_id)] = debt_name or "Card"
+        results.append(
+            {
+                "debt_id": debt_id,
+                "name": debt_name,
+                "added_transactions": result.get("added_transactions") or 0,
+                "statement_date": stmt.statement_date.isoformat() if stmt.statement_date else None,
+            }
+        )
+    card_count = len(cards_saved)
+    stmt_count = len(ordered)
+    return {
+        "ok": True,
+        "saved_statements": stmt_count,
+        "cards": card_count,
+        "added_transactions": added_total,
+        "results": results,
+        "message": (
+            f"Saved {stmt_count} statement{'s' if stmt_count != 1 else ''} "
+            f"across {card_count} card{'s' if card_count != 1 else ''}. "
+            f"{added_total} new charge{'s' if added_total != 1 else ''} added."
         ),
     }
 

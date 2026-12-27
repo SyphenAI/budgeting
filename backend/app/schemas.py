@@ -422,6 +422,11 @@ class CardApplyRequest(BaseModel):
     put_min_on_calendar: bool = True
 
 
+class CardApplyBatchRequest(BaseModel):
+    statements: list[CardApplyRequest] = Field(min_length=1, max_length=24)
+    put_min_on_calendar: bool = True
+
+
 class DebtPlanRequest(BaseModel):
     strategy: Literal["avalanche", "snowball"] = "avalanche"
     extra_monthly: float = Field(default=0, ge=0)

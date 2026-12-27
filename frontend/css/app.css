@@ -1488,3 +1488,21 @@ body.role-viewer .goal-actions {
   border-top: 1px solid var(--border);
   font-size: 0.92rem;
 }
+
+.form-panel.card-upload-panel {
+  max-width: none;
+}
+
+#card-batch-table input.input-money {
+  width: 6.4rem;
+  min-width: 5.5rem;
+}
+
+#card-batch-table .batch-error {
+  color: #f85149;
+  font-size: 0.85rem;
+}
+
+#card-batch-table td {
+  vertical-align: middle;
+}

@@ -86,6 +86,26 @@ def parse_card_pdf(raw: bytes) -> dict[str, Any]:
     }
 
 
+def card_preview_has_data(parsed: dict[str, Any] | None) -> bool:
+    """True when a PDF parse found a card identity, totals, or charges."""
+    data = parsed or {}
+    summary = data.get("summary") or {}
+    if data.get("transactions"):
+        return True
+    return any(
+        summary.get(key) not in (None, "", [])
+        for key in (
+            "last4",
+            "new_balance",
+            "min_payment",
+            "due_date",
+            "statement_date",
+            "apr",
+            "interest_charged",
+        )
+    )
+
+
 def parse_card_summary(text: str) -> dict[str, Any]:
     t = text or ""
     out: dict[str, Any] = {
@@ -97,11 +117,9 @@ def parse_card_summary(text: str) -> dict[str, Any]:
         "previous_balance": _money_near(t, r"previous\s+balance"),
         "min_payment": _money_near(t, r"minimum\s+payment(?:\s+due)?"),
         "due_date": _date_near(t, r"payment\s+due\s+date"),
-        "statement_date": _date_near(t, r"(?:statement\s+closing\s+date|closing\s+date)"),
+        "statement_date": _statement_date(t),
         "apr": _apr_near(t),
-        "interest_charged": _money_near(
-            t, r"(?:purchase\s+interest\s+charge|interest\s+charged|interest\s+charge)"
-        ),
+        "interest_charged": _interest_charged(t),
     }
     return out
 
@@ -140,16 +158,61 @@ def _find_last4(text: str) -> str:
     return ""
 
 
+_DATE_TOKEN = r"(\d{1,2}/\d{1,2}/\d{2,4}|\w+\s+\d{1,2},\s*\d{4})"
+
+
+def _iso_date(raw: str) -> Optional[str]:
+    d = _parse_date(raw)
+    return d.isoformat() if d else None
+
+
 def _money_near(text: str, label: str) -> Optional[float]:
-    m = re.search(label + r"[:\s$]*([\d,]+\.\d{2})", text, re.I)
+    m = re.search(label + r"[:\s]*\+?\$?\s*([\d,]+\.\d{2})", text, re.I)
     if not m:
-        m = re.search(r"([\d,]+\.\d{2})[:\s]*" + label, text, re.I)
+        m = re.search(r"\+?\$?\s*([\d,]+\.\d{2})[:\s]*" + label, text, re.I)
     if not m:
         return None
     return _parse_amount(m.group(1))
 
 
+def _interest_charged(text: str) -> Optional[float]:
+    for label in (
+        r"total\s+interest\s+for\s+this\s+period",
+        r"interest\s+charged",
+        r"purchase\s+interest\s+charge",
+        r"interest\s+charge",
+    ):
+        val = _money_near(text, label)
+        if val is not None:
+            return val
+    return None
+
+
+def _apr_value(raw: str) -> Optional[float]:
+    try:
+        val = float(raw)
+    except ValueError:
+        return None
+    if 0 < val < 80:
+        return round(val, 2)
+    return None
+
+
+def _apr_match_is_penalty(text: str, match: re.Match) -> bool:
+    window = text[max(0, match.start() - 32) : match.start()].lower()
+    return "penalty" in window
+
+
 def _apr_near(text: str) -> Optional[float]:
+    purchase_row = re.search(
+        r"purchases\s+([\d]{1,2}(?:\.\d{1,4})?)\s*%",
+        text,
+        re.I,
+    )
+    if purchase_row:
+        val = _apr_value(purchase_row.group(1))
+        if val is not None:
+            return val
     for pat in (
         r"purchase\s+apr[:\s]*([\d.]+)\s*%",
         r"purchase\s+apr[\s\S]{0,80}?([\d]{1,2}\.[\d]{1,2})\s*%",
@@ -158,27 +221,123 @@ def _apr_near(text: str) -> Optional[float]:
         r"apr[:\s]*([\d.]+)\s*%",
         r"([\d.]+)\s*%\s*(?:purchase|variable)",
     ):
-        m = re.search(pat, text, re.I)
-        if m:
-            try:
-                val = float(m.group(1))
-            except ValueError:
+        for m in re.finditer(pat, text, re.I):
+            if _apr_match_is_penalty(text, m):
                 continue
-            if 0 < val < 80:
-                return round(val, 2)
+            val = _apr_value(m.group(1))
+            if val is not None:
+                return val
+    return None
+
+
+def _statement_date(text: str) -> Optional[str]:
+    t = text or ""
+    m = re.search(r"statement\s+closing\s+date[:\s]*" + _DATE_TOKEN, t, re.I)
+    if m:
+        iso = _iso_date(m.group(1))
+        if iso:
+            return iso
+    m = re.search(
+        r"opening\s*/\s*closing\s+date[:\s]*"
+        + _DATE_TOKEN
+        + r"\s*[-–—]\s*"
+        + _DATE_TOKEN,
+        t,
+        re.I,
+    )
+    if m:
+        iso = _iso_date(m.group(2))
+        if iso:
+            return iso
+    m = re.search(r"(?<!closing\s)statement\s+date[:\s]*" + _DATE_TOKEN, t, re.I)
+    if m:
+        iso = _iso_date(m.group(1))
+        if iso:
+            return iso
+    # "Opening/Closing Date" contains "Closing Date"; skip that pair so the
+    # opening day is not treated as the statement date.
+    m = re.search(
+        r"(?<!opening/)closing\s+date[:\s]*" + _DATE_TOKEN,
+        t,
+        re.I,
+    )
+    if m:
+        iso = _iso_date(m.group(1))
+        if iso:
+            return iso
     return None
 
 
 def _date_near(text: str, label: str) -> Optional[str]:
     m = re.search(
-        label + r"[:\s]*(\d{1,2}/\d{1,2}/\d{2,4}|\w+\s+\d{1,2},\s*\d{4})",
+        label + r"[:\s]*" + _DATE_TOKEN,
         text,
         re.I,
     )
     if not m:
         return None
-    d = _parse_date(m.group(1))
-    return d.isoformat() if d else None
+    return _iso_date(m.group(1))
+
+
+def card_apply_group_key(
+    last4: str = "",
+    debt_id: Optional[int] = None,
+    name: str = "",
+) -> str:
+    digits = (last4 or "").strip()[-4:]
+    if digits:
+        return f"last4:{digits}"
+    if debt_id:
+        return f"debt:{int(debt_id)}"
+    return f"name:{(name or '').strip().lower()}"
+
+
+def card_apply_sort_date(statement_date: Any = None, due_date: Any = None) -> str:
+    for raw in (statement_date, due_date):
+        if raw is None or raw == "":
+            continue
+        if hasattr(raw, "isoformat"):
+            return raw.isoformat()
+        text = str(raw).strip()
+        if text:
+            return text[:10]
+    return ""
+
+
+def order_card_statements_for_apply(items: list[Any]) -> list[Any]:
+    """Oldest-to-newest within each card so the newest summary is applied last."""
+
+    def _field(item: Any, *names: str) -> Any:
+        for name in names:
+            if isinstance(item, dict) and name in item and item.get(name) not in (None, ""):
+                return item.get(name)
+            if hasattr(item, name):
+                val = getattr(item, name)
+                if val not in (None, ""):
+                    return val
+        return None
+
+    grouped: dict[str, list[tuple[str, int, Any]]] = {}
+    order: list[str] = []
+    for idx, item in enumerate(items):
+        summary = item.get("summary") if isinstance(item, dict) else None
+        last4 = _field(item, "last4") or (summary or {}).get("last4") or ""
+        debt_id = _field(item, "debt_id", "matched_debt_id")
+        name = _field(item, "name", "card_name") or (summary or {}).get("card_name") or ""
+        key = card_apply_group_key(str(last4 or ""), debt_id, str(name or ""))
+        stmt = _field(item, "statement_date") or (summary or {}).get("statement_date")
+        due = _field(item, "due_date") or (summary or {}).get("due_date")
+        sort_date = card_apply_sort_date(stmt, due) or "0000-00-00"
+        if key not in grouped:
+            grouped[key] = []
+            order.append(key)
+        grouped[key].append((sort_date, idx, item))
+    out: list[Any] = []
+    for key in order:
+        rows = grouped[key]
+        rows.sort(key=lambda row: (row[0], row[1]))
+        out.extend(row[2] for row in rows)
+    return out
 
 
 def merchant_key(description: str, amount: float | None = None) -> str:
