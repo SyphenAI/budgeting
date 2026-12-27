@@ -608,6 +608,7 @@ def list_items(
     db: Session = Depends(get_db),
 ):
     hh = get_household(db)
+    apply_autopay(db, hh.id)
     q = db.query(BudgetItem).filter(BudgetItem.household_id == hh.id)
     if year and month:
         start = date(year, month, 1)
@@ -630,6 +631,8 @@ def get_item(
     )
     if not item:
         raise HTTPException(status_code=404, detail="Item not found")
+    apply_autopay(db, hh.id)
+    db.refresh(item)
     return item
 
 
@@ -935,7 +938,10 @@ def update_item(
     new_type = data.get("item_type", item.item_type)
     if "amount" in data and new_type != "balance" and float(data["amount"]) <= 0:
         raise HTTPException(status_code=400, detail="Amount must be greater than 0")
-    return update_series(db, hh.id, item, data, scope=scope)
+    updated = update_series(db, hh.id, item, data, scope=scope)
+    apply_autopay(db, hh.id)
+    db.refresh(updated)
+    return updated
 
 
 @app.delete("/api/items/{item_id}")
@@ -1046,7 +1052,9 @@ def copy_month(
                 frequency=src.frequency,
                 notes=(src.notes or "") + " · copied from prior month",
                 is_paid=False,
+                auto_pay=bool(getattr(src, "auto_pay", False)),
                 category=src.category or "",
+                is_subscription=getattr(src, "is_subscription", None),
             )
         )
         existing_keys.add(key)
