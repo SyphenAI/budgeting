@@ -1022,7 +1022,7 @@
                   : `<span class="text-muted">Due</span>`;
                 return `<tr class="${r.is_paid ? "row-paid" : ""}" data-must-day="${r.due_date}" role="button">
                   <td>${r.due_date.slice(5)}</td>
-                  <td>${escapeHtml(r.name)}</td>
+                  <td>${escapeHtml(r.name)}${autoPayChip(r)}</td>
                   <td class="num">${money(r.amount)}</td>
                   <td>${paid}</td>
                 </tr>`;
@@ -1306,7 +1306,8 @@
             return `<div class="pill pill-balance" title="Bank balance ${money(it.amount)}">= ${Math.round(it.amount)} bal</div>`;
           }
           const sign = it.is_income ? "+" : "−";
-          return `<div class="pill ${pillClass(it)}" title="${escapeHtml(it.name)} ${money(it.amount)}">${sign}${Math.round(it.amount)} ${escapeHtml(it.name)}</div>`;
+          const autoMark = it.auto_pay ? " · auto" : "";
+          return `<div class="pill ${pillClass(it)}" title="${escapeHtml(it.name)} ${money(it.amount)}${it.auto_pay ? " (auto-pay)" : ""}">${sign}${Math.round(it.amount)} ${escapeHtml(it.name)}${autoMark}</div>`;
         })
         .join("");
       const more =
@@ -1453,6 +1454,7 @@
             it.item_type === "bill" && it.is_paid
               ? `<span class="chip chip-success" style="margin-left:0.35rem">paid</span>`
               : "";
+          const autoChip = autoPayChip(it);
           const paidBtn =
             !isViewer() && it.item_type === "bill"
               ? `<button type="button" class="btn btn-ghost btn-sm" data-toggle-paid="${it.id}" title="Mark paid or unpaid">${it.is_paid ? "Unpaid" : "Paid"}</button>`
@@ -1470,7 +1472,7 @@
               <button type="button" class="btn btn-ghost btn-sm text-danger" data-del-item="${it.id}">Delete</button>
             </td>`;
           return `<tr class="${it.is_paid && it.item_type === "bill" ? "row-paid" : ""}">
-            <td>${escapeHtml(it.name)}${paidChip}</td>
+            <td>${escapeHtml(it.name)}${paidChip}${autoChip}</td>
             <td><span class="chip chip-${typeChip(it)}">${it.item_type}</span></td>
             ${amountCell}
             <td class="text-muted">${escapeHtml(it.notes || "")}</td>
@@ -1570,7 +1572,9 @@
     const paid = $("#edit-item-paid");
     if (paid) paid.checked = !!item.is_paid;
     const autoPay = $("#edit-item-autopay");
-    if (autoPay) autoPay.checked = !!item.auto_pay;
+    if (autoPay) {
+      autoPay.checked = item.auto_pay === true || item.auto_pay === 1 || item.auto_pay === "true";
+    }
     const subBox = $("#edit-item-sub");
     if (subBox) subBox.checked = item.is_subscription === true;
     const paidRow = $("#edit-item-paid-row");
@@ -1888,7 +1892,7 @@
             : "";
         return `<tr>
           <td>${it.due_date}</td>
-          <td>${escapeHtml(it.name)}${paid}</td>
+          <td>${escapeHtml(it.name)}${paid}${autoPayChip(it)}</td>
           <td><span class="chip chip-${typeChip(it)}">${it.item_type}</span></td>
           <td class="num ${cls}">${sign}${money(it.amount)}</td>
           <td>${paidBtn}</td>
@@ -1923,6 +1927,11 @@
   function pillClass(it) {
     if (it.item_type === "actual" && it.is_income) return "pill-paycheck";
     return `pill-${it.item_type}`;
+  }
+
+  function autoPayChip(it) {
+    if (!it || !it.auto_pay) return "";
+    return ` <span class="chip chip-info" title="Auto-pay — marked Paid on the due date">auto-pay</span>`;
   }
 
   function monthlyFromNet(net, freq) {
@@ -2436,6 +2445,7 @@
           !isViewer() && it.item_type === "bill"
             ? `<button class="btn btn-ghost btn-sm" data-toggle-paid="${it.id}" type="button">${it.is_paid ? "Unpaid" : "Paid"}</button>`
             : "";
+        const autoChip = autoPayChip(it);
         const actions = isViewer()
           ? "<td></td>"
           : `<td class="day-actions">
@@ -2445,7 +2455,7 @@
           </td>`;
         return `<tr>
           <td>${it.due_date}</td>
-          <td>${escapeHtml(it.name)}${paid}</td>
+          <td>${escapeHtml(it.name)}${paid}${autoChip}</td>
           <td><span class="chip chip-${typeChip(it)}">${it.item_type}</span></td>
           <td class="num ${cls}">${sign}${money(it.amount)}</td>
           ${actions}

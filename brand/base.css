@@ -337,6 +337,83 @@ p {
   background: var(--bg-dark-3);
 }
 
+/* Text-field rules above use appearance:none and full width, which hide
+   native checkbox/radio ticks. Keep a visible box and a clear checked mark. */
+input[type="checkbox"],
+input[type="radio"],
+.form-group input[type="checkbox"],
+.form-group input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  min-width: 1.15rem;
+  min-height: 1.15rem;
+  padding: 0;
+  margin: 0;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-content: center;
+  background: var(--bg-dark-3);
+  border: 1.5px solid var(--border-hover);
+  color: var(--text-primary);
+  cursor: pointer;
+  vertical-align: middle;
+  accent-color: var(--brand);
+}
+input[type="checkbox"],
+.form-group input[type="checkbox"] {
+  border-radius: 4px;
+}
+input[type="radio"],
+.form-group input[type="radio"] {
+  border-radius: 50%;
+}
+input[type="checkbox"]::before,
+.form-group input[type="checkbox"]::before {
+  content: "";
+  width: 0.68rem;
+  height: 0.68rem;
+  transform: scale(0);
+  background: #fff;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+input[type="radio"]::before,
+.form-group input[type="radio"]::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  transform: scale(0);
+  background: #fff;
+}
+input[type="checkbox"]:checked,
+input[type="radio"]:checked,
+.form-group input[type="checkbox"]:checked,
+.form-group input[type="radio"]:checked {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+input[type="checkbox"]:checked::before,
+input[type="radio"]:checked::before,
+.form-group input[type="checkbox"]:checked::before,
+.form-group input[type="radio"]:checked::before {
+  transform: scale(1);
+}
+input[type="checkbox"]:focus,
+input[type="radio"]:focus,
+.form-group input[type="checkbox"]:focus,
+.form-group input[type="radio"]:focus {
+  background: var(--bg-dark-3);
+  border-color: var(--brand);
+}
+input[type="checkbox"]:checked:focus,
+input[type="radio"]:checked:focus,
+.form-group input[type="checkbox"]:checked:focus,
+.form-group input[type="radio"]:checked:focus {
+  background: var(--brand);
+}
+
 .form-group select {
   cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%238b949e' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
