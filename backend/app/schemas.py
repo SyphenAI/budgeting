@@ -16,7 +16,6 @@ class LoginRequest(BaseModel):
 
 
 class LoginResponse(BaseModel):
-    token: str
     display_name: str
     username: str
     role: str
@@ -47,6 +46,10 @@ class HouseholdOut(BaseModel):
     state: str = ""
     idle_minutes: int = 30
     has_recovery_key: bool = False
+    pay_frequency: str = ""
+    pay_amount: float = 0.0
+    pay_day: Optional[int] = None
+    pay_anchor_date: Optional[Date] = None
 
     class Config:
         from_attributes = True
@@ -61,6 +64,59 @@ class HouseholdUpdate(BaseModel):
     partner_age: Optional[int] = None
     state: Optional[str] = None
     idle_minutes: Optional[int] = None
+    pay_frequency: Optional[str] = None
+    pay_amount: Optional[float] = None
+    pay_day: Optional[int] = None
+    pay_anchor_date: Optional[Date] = None
+
+
+class RecurringBillCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    amount: float = Field(gt=0)
+    due_day: int = Field(default=1, ge=1, le=31)
+    due_month: Optional[int] = Field(default=None, ge=1, le=12)
+    cadence: Literal["monthly", "biweekly", "weekly", "yearly", "semi_monthly"] = "monthly"
+    category: str = ""
+    active: bool = True
+    anchor_date: Optional[Date] = None
+
+
+class RecurringBillUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    amount: Optional[float] = Field(default=None, gt=0)
+    due_day: Optional[int] = Field(default=None, ge=1, le=31)
+    due_month: Optional[int] = Field(default=None, ge=1, le=12)
+    cadence: Optional[Literal["monthly", "biweekly", "weekly", "yearly", "semi_monthly"]] = None
+    category: Optional[str] = None
+    active: Optional[bool] = None
+    anchor_date: Optional[Date] = None
+
+
+class RecurringBillOut(BaseModel):
+    id: int
+    name: str
+    amount: float
+    due_day: int
+    due_month: Optional[int] = None
+    cadence: str
+    category: str
+    active: bool
+    anchor_date: Optional[Date] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PayScheduleUpdate(BaseModel):
+    pay_frequency: Literal["semi_monthly", "biweekly", "monthly"]
+    pay_amount: float = Field(ge=0)
+    pay_day: Optional[int] = Field(default=None, ge=1, le=31)
+    pay_anchor_date: Optional[Date] = None
+
+
+class DemoLoadRequest(BaseModel):
+    confirm: bool = False
+    overwrite: bool = False
 
 
 class ItemNameOut(BaseModel):

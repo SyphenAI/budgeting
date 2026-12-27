@@ -3,7 +3,7 @@
   const DEFAULT_IDLE_MIN = 30;
 
   const state = {
-    token: localStorage.getItem("budget_token") || "",
+    token: "",
     user: null,
     year: new Date().getFullYear(),
     month: new Date().getMonth() + 1,
@@ -167,15 +167,18 @@
     return null;
   }
 
+  function csrfHeaders(extra = {}) {
+    return { "X-Requested-With": "XMLHttpRequest", ...extra };
+  }
+
   async function api(path, options = {}) {
-    const headers = { ...(options.headers || {}) };
-    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const headers = csrfHeaders(options.headers || {});
     if (options.json) {
       headers["Content-Type"] = "application/json";
       options.body = JSON.stringify(options.json);
       delete options.json;
     }
-    const res = await fetch(path, { ...options, headers });
+    const res = await fetch(path, { ...options, headers, credentials: "include" });
     if (res.status === 401) {
       let detail = "Please sign in again";
       try {
@@ -356,7 +359,6 @@
     }
     state.token = "";
     state.user = null;
-    localStorage.removeItem("budget_token");
     document.body.classList.remove("role-viewer");
     document.body.classList.remove("role-no-backup-file");
     showPasswordGate(false);
@@ -364,9 +366,8 @@
   }
 
   async function afterAuth(data) {
-    state.token = data.token || state.token;
+    state.token = "cookie";
     state.user = data;
-    if (data.token) localStorage.setItem("budget_token", data.token);
     $("#user-badge").textContent = `${data.display_name || data.username} · ${roleLabel(data.role)}`;
     applyViewerMode();
     if (data.idle_minutes) applyIdleMinutes(data.idle_minutes);
@@ -428,6 +429,7 @@
     if (name === "dashboard") refreshDashboard();
     if (name === "input") refreshInput();
     if (name === "recurring") refreshRecurring();
+    if (name === "forecast") refreshForecast();
     if (name === "paystub") refreshPaystub();
     if (name === "import") refreshImportHint();
     if (name === "subs") refreshSubs();
@@ -1629,7 +1631,8 @@
     try {
       if (msg) msg.textContent = "Preparing backup…";
       const res = await fetch("/api/backup", {
-        headers: { Authorization: `Bearer ${state.token}` },
+        headers: csrfHeaders(),
+        credentials: "include",
       });
       if (!res.ok) {
         const j = await res.json().catch(() => ({}));
@@ -1672,7 +1675,8 @@
       fd.append("file", file);
       const res = await fetch("/api/restore", {
         method: "POST",
-        headers: { Authorization: `Bearer ${state.token}` },
+        headers: csrfHeaders(),
+        credentials: "include",
         body: fd,
       });
       if (!res.ok) {
@@ -3989,7 +3993,8 @@
     const qs = `commit=false&bank=${encodeURIComponent(bank)}`;
     const res = await fetch(`/api/import/statement?${qs}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${state.token}` },
+      headers: csrfHeaders(),
+      credentials: "include",
       body: fd,
     });
     if (!res.ok) {
@@ -4187,6 +4192,187 @@
     await refreshDashboard();
   }
 
+  function payFrequencyLabel(freq) {
+    return (
+      {
+        semi_monthly: "Twice a month (15th and last day)",
+        biweekly: "Every 2 weeks",
+        monthly: "Once a month",
+      }[freq] || "Not set"
+    );
+  }
+
+  function syncPayScheduleFields() {
+    const freq = $("#pay-frequency")?.value || "semi_monthly";
+    const dayWrap = $("#pay-day-wrap");
+    const anchorWrap = $("#pay-anchor-wrap");
+    if (dayWrap) dayWrap.hidden = freq !== "monthly";
+    if (anchorWrap) anchorWrap.hidden = freq !== "biweekly";
+  }
+
+  async function refreshForecast() {
+    const box = $("#forecast-windows");
+    const billsBox = $("#forecast-bills-list");
+    if (!box) return;
+    try {
+      const [schedule, bills, forecast] = await Promise.all([
+        api("/api/pay-schedule"),
+        api("/api/recurring-bills"),
+        api("/api/paycheck-forecast?windows=4"),
+      ]);
+      if ($("#pay-frequency")) {
+        $("#pay-frequency").value = schedule.pay_frequency || "semi_monthly";
+      }
+      if ($("#pay-amount")) $("#pay-amount").value = schedule.pay_amount || "";
+      if ($("#pay-day")) $("#pay-day").value = schedule.pay_day || 1;
+      if ($("#pay-anchor") && schedule.pay_anchor_date) {
+        $("#pay-anchor").value = schedule.pay_anchor_date;
+      }
+      syncPayScheduleFields();
+
+      const viewer = isViewer();
+      if (billsBox) {
+        if (!bills.length) {
+          billsBox.innerHTML = `<div class="empty"><h3>No forecast bills yet</h3><p>Add rent, utilities, and other repeating bills. Turn a bill off with Active if it pauses.</p></div>`;
+        } else {
+          billsBox.innerHTML = `
+            <div class="table-wrap">
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Cadence</th>
+                    <th>Due day</th>
+                    <th>Category</th>
+                    <th class="num">Amount</th>
+                    <th>Active</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${bills
+                    .map(
+                      (b) => `
+                    <tr>
+                      <td>${escapeHtml(b.name)}</td>
+                      <td>${escapeHtml(b.cadence)}</td>
+                      <td>${b.due_day}</td>
+                      <td>${escapeHtml(b.category || "—")}</td>
+                      <td class="num">${money(b.amount)}</td>
+                      <td>${b.active ? "Yes" : "Off"}</td>
+                      <td>${
+                        viewer
+                          ? ""
+                          : `<button class="btn btn-ghost btn-sm" data-bill-toggle="${b.id}" type="button">${
+                              b.active ? "Turn off" : "Turn on"
+                            }</button>
+                             <button class="btn btn-ghost btn-sm" data-bill-del="${b.id}" type="button">Delete</button>`
+                      }</td>
+                    </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>`;
+          billsBox.querySelectorAll("[data-bill-toggle]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const id = btn.getAttribute("data-bill-toggle");
+              const row = bills.find((b) => String(b.id) === String(id));
+              await api(`/api/recurring-bills/${id}`, {
+                method: "PATCH",
+                json: { active: !(row && row.active) },
+              });
+              await refreshForecast();
+            });
+          });
+          billsBox.querySelectorAll("[data-bill-del]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              if (!confirm("Delete this forecast bill?")) return;
+              await api(`/api/recurring-bills/${btn.getAttribute("data-bill-del")}`, {
+                method: "DELETE",
+              });
+              await refreshForecast();
+            });
+          });
+        }
+      }
+
+      if (forecast.needs_schedule) {
+        box.innerHTML = `<div class="empty"><h3>Set a pay schedule</h3><p>Choose twice a month, every 2 weeks, or once a month, then save. The forecast will split bills into each pay window.</p></div>`;
+        return;
+      }
+      box.innerHTML = (forecast.windows || [])
+        .map((w, idx) => {
+          const leftClass = w.leftover >= 0 ? "positive" : "negative";
+          const billsHtml = (w.bills || []).length
+            ? w.bills
+                .map(
+                  (b) =>
+                    `<div class="forecast-bill-row"><span>${escapeHtml(b.due_date)} · ${escapeHtml(
+                      b.name
+                    )}</span><span>${money(b.amount)}</span></div>`
+                )
+                .join("")
+            : `<p class="form-hint">No forecast bills due in this window.</p>`;
+          return `
+            <article class="forecast-window">
+              <h3>${idx === 0 ? "Current window" : "Upcoming"} · ${escapeHtml(w.label)}</h3>
+              <div class="forecast-meta">${escapeHtml(w.start)} to ${escapeHtml(w.end)} · payday ${escapeHtml(
+                w.payday
+              )} · ${escapeHtml(payFrequencyLabel(forecast.pay_frequency))}</div>
+              <div class="metrics-grid">
+                <div class="stat"><div class="stat-label">Paycheck</div><div class="stat-value">${money(
+                  w.paycheck
+                )}</div></div>
+                <div class="stat"><div class="stat-label">Bills due</div><div class="stat-value">${money(
+                  w.bills_total
+                )}</div></div>
+                <div class="stat"><div class="stat-label">Left after bills</div><div class="stat-value forecast-leftover ${leftClass}">${money(
+                  w.leftover
+                )}</div></div>
+              </div>
+              ${billsHtml}
+            </article>`;
+        })
+        .join("");
+    } catch (ex) {
+      box.innerHTML = `<div class="empty"><h3>Could not load forecast</h3><p>${escapeHtml(
+        ex.message || "Try again"
+      )}</p></div>`;
+    }
+  }
+
+  async function downloadCsv(path, fallbackName, msgSel) {
+    const msg = msgSel ? $(msgSel) : null;
+    try {
+      if (msg) msg.textContent = "Preparing CSV…";
+      const res = await fetch(path, {
+        credentials: "include",
+        headers: csrfHeaders(),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        throw new Error(j.detail || "Export failed");
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("content-disposition") || "";
+      const match = cd.match(/filename="?([^"]+)"?/i);
+      const fname = match?.[1] || fallbackName;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      if (msg) msg.textContent = "CSV downloaded.";
+    } catch (ex) {
+      if (msg) msg.textContent = ex.message || "Export failed";
+      alert(ex.message || "Export failed");
+    }
+  }
+
   // ── Wire events ─────────────────────────────────────────────
 
   function wire() {
@@ -4217,7 +4403,8 @@
         try {
           const res = await fetch("/api/recover", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            headers: csrfHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({
               rescue_code: $("#recover-code").value,
               new_password: $("#recover-pass").value,
@@ -4378,6 +4565,117 @@
     if (editModal) {
       editModal.addEventListener("click", (e) => {
         if (e.target === editModal) closeEditItemModal();
+      });
+    }
+
+    const payFreq = $("#pay-frequency");
+    if (payFreq) payFreq.addEventListener("change", syncPayScheduleFields);
+    const payForm = $("#pay-schedule-form");
+    if (payForm) {
+      payForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = $("#pay-schedule-msg");
+        try {
+          await api("/api/pay-schedule", {
+            method: "PUT",
+            json: {
+              pay_frequency: $("#pay-frequency").value,
+              pay_amount: parseFloat($("#pay-amount").value) || 0,
+              pay_day: parseInt($("#pay-day").value || "1", 10),
+              pay_anchor_date: $("#pay-anchor").value || null,
+            },
+          });
+          if (msg) msg.textContent = "Pay schedule saved.";
+          await refreshForecast();
+        } catch (ex) {
+          if (msg) msg.textContent = ex.message;
+        }
+      });
+    }
+    const billForm = $("#forecast-bill-form");
+    if (billForm) {
+      billForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const msg = $("#forecast-bill-msg");
+        try {
+          await api("/api/recurring-bills", {
+            method: "POST",
+            json: {
+              name: $("#fb-name").value.trim(),
+              amount: parseFloat($("#fb-amount").value),
+              cadence: $("#fb-cadence").value,
+              due_day: parseInt($("#fb-due-day").value || "1", 10),
+              category: $("#fb-category").value.trim(),
+              active: !!$("#fb-active").checked,
+            },
+          });
+          if (msg) msg.textContent = "Bill added.";
+          $("#fb-name").value = "";
+          $("#fb-amount").value = "";
+          await refreshForecast();
+        } catch (ex) {
+          if (msg) msg.textContent = ex.message;
+        }
+      });
+    }
+    const exportTx = () =>
+      downloadCsv("/api/export/transactions.csv", "household-transactions.csv", "#export-msg");
+    const exportSum = () =>
+      downloadCsv(
+        "/api/export/monthly-summary.csv",
+        "household-monthly-summary.csv",
+        "#export-msg"
+      );
+    ["#btn-export-transactions", "#btn-export-transactions-settings"].forEach((sel) => {
+      const btn = $(sel);
+      if (btn) btn.addEventListener("click", exportTx);
+    });
+    ["#btn-export-summary", "#btn-export-summary-settings"].forEach((sel) => {
+      const btn = $(sel);
+      if (btn) btn.addEventListener("click", exportSum);
+    });
+    const sampleBtn = $("#btn-load-sample");
+    if (sampleBtn) {
+      sampleBtn.addEventListener("click", async () => {
+        const msg = $("#sample-load-msg");
+        if (
+          !confirm(
+            "Load the sample household?\n\nThis fills example pay, bills, categories, and transactions so you can explore the app."
+          )
+        ) {
+          return;
+        }
+        try {
+          const res = await api("/api/demo/load", {
+            method: "POST",
+            json: { confirm: true, overwrite: false },
+          });
+          if (msg) msg.textContent = res.message || "Sample household loaded.";
+          await refreshAll();
+        } catch (ex) {
+          if (/already has budget data/i.test(ex.message || "")) {
+            if (
+              !confirm(
+                "This household already has budget data.\n\nOverwrite it with the sample household? This replaces bills, pay, and transactions."
+              )
+            ) {
+              if (msg) msg.textContent = "Sample load cancelled. Your budget was not changed.";
+              return;
+            }
+            try {
+              const res = await api("/api/demo/load", {
+                method: "POST",
+                json: { confirm: true, overwrite: true },
+              });
+              if (msg) msg.textContent = res.message || "Sample household loaded.";
+              await refreshAll();
+            } catch (ex2) {
+              if (msg) msg.textContent = ex2.message;
+            }
+            return;
+          }
+          if (msg) msg.textContent = ex.message;
+        }
       });
     }
 
@@ -4749,7 +5047,8 @@
           fd.append("file", file);
           const res = await fetch("/api/paystub/parse", {
             method: "POST",
-            headers: { Authorization: `Bearer ${state.token}` },
+            headers: csrfHeaders(),
+            credentials: "include",
             body: fd,
           });
           if (!res.ok) {
@@ -4875,7 +5174,8 @@
           fd.append("file", file);
           const res = await fetch("/api/cards/preview", {
             method: "POST",
-            headers: { Authorization: `Bearer ${state.token}` },
+            headers: csrfHeaders(),
+            credentials: "include",
             body: fd,
           });
           if (!res.ok) {
@@ -5248,13 +5548,9 @@
     wireHelp();
     wireIdleTimeout();
     wire();
-    if (!state.token) {
-      showApp(false);
-      return;
-    }
     try {
       const me = await api("/api/me");
-      await afterAuth({ ...me, token: state.token });
+      await afterAuth(me);
     } catch (_) {
       logout(false);
     }

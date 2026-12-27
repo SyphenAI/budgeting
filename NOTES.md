@@ -25,7 +25,11 @@ Design notes for the Household Money app. No personal or household-specific data
 - 10-minute idle sign-out
 - Household settings: Check / Update now (keeps the data folder)
 - Recurring bills/pay auto-extend into later months
+- Paycheck forecast: semi-monthly (15th + last day), biweekly, or monthly windows
+- Sample household loader (owner/partner, explicit confirm)
+- CSV export for transactions and monthly summaries
 - Idle timeout default 30 minutes (set under Household)
+- Sessions: HttpOnly cookies, hashed tokens, idle + absolute expiry, CSRF header
 - Rescue code resets a password without wiping data
 - Monthly local copies in data/backups
 

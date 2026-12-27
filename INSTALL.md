@@ -17,4 +17,6 @@ Updates: **Household** → **App updates** → **Check** → **Update now**. If 
 
 Forgot password: rescue code on the sign-in page. That does not erase the budget.
 
+macOS: install Docker Desktop, then `docker compose up --build -d` and open http://127.0.0.1:50100.
+
 Synology NAS: use `docker-compose.synology.yml` (see README). Make `data/` writable by uid 10001 first.

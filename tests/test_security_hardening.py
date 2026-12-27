@@ -7,6 +7,7 @@ from pathlib import Path
 
 from backend.app.updater import _safe_extract_zip
 from tests.conftest import (
+    CSRF,
     NEW_PASSWORD,
     add_user,
     auth_header,
@@ -19,11 +20,13 @@ def test_seed_admin_login_still_works(client):
     data = login(client)
     assert data["must_change_password"] is True
     assert data["username"] == "admin"
+    assert "token" not in data
+    assert data.get("cookie")
 
 
 def test_must_change_password_blocks_other_api_calls(client):
-    token = login(client)["token"]
-    headers = auth_header(token)
+    login(client)
+    headers = auth_header()
 
     me = client.get("/api/me", headers=headers)
     assert me.status_code == 200
@@ -48,16 +51,16 @@ def test_must_change_password_blocks_other_api_calls(client):
 
 
 def test_must_change_password_allows_logout(client):
-    token = login(client)["token"]
-    response = client.post("/api/logout", headers=auth_header(token))
+    login(client)
+    response = client.post("/api/logout", headers=auth_header())
     assert response.status_code == 200
-    me = client.get("/api/me", headers=auth_header(token))
+    me = client.get("/api/me")
     assert me.status_code == 401
 
 
 def test_password_minimum_is_twelve_characters(client):
-    token = login(client)["token"]
-    headers = auth_header(token)
+    login(client)
+    headers = auth_header()
 
     too_short = client.post(
         "/api/me/password",
@@ -78,9 +81,9 @@ def test_password_minimum_is_twelve_characters(client):
 
 
 def test_member_password_must_be_twelve_characters(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
-    headers = auth_header(token)
+    login(client)
+    finish_password_change(client)
+    headers = auth_header()
     short = client.post(
         "/api/members",
         headers=headers,
@@ -107,11 +110,11 @@ def test_member_password_must_be_twelve_characters(client):
 
 
 def test_viewer_cannot_write_or_download_backup(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
+    login(client)
+    finish_password_change(client)
     add_user("viewer1", NEW_PASSWORD, "viewer")
-    viewer = login(client, "viewer1", NEW_PASSWORD)
-    headers = auth_header(viewer["token"])
+    login(client, "viewer1", NEW_PASSWORD)
+    headers = auth_header()
 
     look = client.get("/api/items", headers=headers)
     assert look.status_code == 200
@@ -140,12 +143,12 @@ def test_viewer_cannot_write_or_download_backup(client):
 
 
 def test_viewer_enforcement_uses_asgi_path_not_host_header(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
+    login(client)
+    finish_password_change(client)
     add_user("viewer2", NEW_PASSWORD, "viewer")
-    viewer = login(client, "viewer2", NEW_PASSWORD)
+    login(client, "viewer2", NEW_PASSWORD)
     headers = {
-        **auth_header(viewer["token"]),
+        **auth_header(),
         "Host": "example.com/api/logout?x=",
     }
     write = client.post(
@@ -162,13 +165,13 @@ def test_viewer_enforcement_uses_asgi_path_not_host_header(client):
 
 
 def test_backup_and_restore_are_owner_or_partner_only(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
+    login(client)
+    finish_password_change(client)
     add_user("member1", NEW_PASSWORD, "member")
     add_user("partner1", NEW_PASSWORD, "partner")
 
-    member = login(client, "member1", NEW_PASSWORD)
-    member_headers = auth_header(member["token"])
+    login(client, "member1", NEW_PASSWORD)
+    member_headers = auth_header()
     assert client.get("/api/backup", headers=member_headers).status_code == 403
     restore = client.post(
         "/api/restore",
@@ -177,31 +180,32 @@ def test_backup_and_restore_are_owner_or_partner_only(client):
     )
     assert restore.status_code == 403
 
-    owner_backup = client.get("/api/backup", headers=auth_header(token))
+    login(client, password=NEW_PASSWORD)
+    owner_backup = client.get("/api/backup", headers=auth_header())
     assert owner_backup.status_code == 200
     assert owner_backup.content.startswith(b"SQLite format 3")
 
-    partner = login(client, "partner1", NEW_PASSWORD)
-    partner_backup = client.get("/api/backup", headers=auth_header(partner["token"]))
+    login(client, "partner1", NEW_PASSWORD)
+    partner_backup = client.get("/api/backup", headers=auth_header())
     assert partner_backup.status_code == 200
 
 
 def test_restore_rejects_oversized_upload(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
+    login(client)
+    finish_password_change(client)
     huge = b"SQLite format 3" + b"\x00" * (64 * 1024 * 1024)
     response = client.post(
         "/api/restore",
-        headers=auth_header(token),
+        headers=auth_header(),
         files={"file": ("budget.db", huge, "application/octet-stream")},
     )
     assert response.status_code == 413
 
 
 def test_updater_disable_blocks_apply_and_reports_status(client, monkeypatch):
-    token = login(client)["token"]
-    finish_password_change(client, token)
-    headers = auth_header(token)
+    login(client)
+    finish_password_change(client)
+    headers = auth_header()
 
     monkeypatch.setenv("BUDGET_DISABLE_UPDATER", "1")
     status = client.get("/api/update/status", headers=headers)
@@ -266,12 +270,12 @@ def test_safe_extract_rejects_symlink_and_zip_slip(tmp_path: Path):
 
 
 def test_import_statement_accepts_small_csv(client):
-    token = login(client)["token"]
-    finish_password_change(client, token)
+    login(client)
+    finish_password_change(client)
     csv_bytes = b"Date,Description,Amount\n2026-12-01,Coffee,-4.50\n"
     response = client.post(
         "/api/import/statement",
-        headers=auth_header(token),
+        headers=auth_header(),
         files={"file": ("chase.csv", io.BytesIO(csv_bytes), "text/csv")},
     )
     assert response.status_code == 200

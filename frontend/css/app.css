@@ -1464,3 +1464,27 @@ body.role-viewer .goal-actions {
   .onboarding-panel { padding: 0.85rem; }
   .snapshot-hero { grid-template-columns: 1fr; }
 }
+
+.forecast-window {
+  background: var(--bg-dark-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 1rem 1.15rem;
+  margin-bottom: 1rem;
+}
+.forecast-window h3 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+.forecast-window .forecast-meta {
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  margin-bottom: 0.75rem;
+}
+.forecast-leftover.positive { color: #3fb950; }
+.forecast-leftover.negative { color: #f85149; }
+.forecast-bill-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--border);
+  font-size: 0.92rem;
+}

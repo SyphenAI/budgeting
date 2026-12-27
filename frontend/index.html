@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.10.40" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.10.40" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.10.40" defer></script>
-  <script src="/static/js/app.js?v=1.10.40" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.11.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.11.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.11.0" defer></script>
+  <script src="/static/js/app.js?v=1.11.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -136,6 +136,9 @@
         </button>
         <button class="nav-btn" data-view="recurring" type="button">
           <span class="nav-icon">∞</span> Recurring
+        </button>
+        <button class="nav-btn" data-view="forecast" type="button">
+          <span class="nav-icon">⇢</span> Paycheck forecast
         </button>
         <button class="nav-btn" data-view="loans" type="button">
           <span class="nav-icon">◆</span> Loans
@@ -440,7 +443,13 @@
           </div>
 
           <div class="items-list">
-            <h2 style="margin-bottom:0.75rem">This month’s items</h2>
+            <div class="page-head" style="margin-bottom:0.75rem">
+              <h2 style="margin:0">This month’s items</h2>
+              <div class="backup-actions">
+                <button class="btn btn-outline btn-sm" type="button" id="btn-export-transactions">Export transactions CSV</button>
+                <button class="btn btn-outline btn-sm" type="button" id="btn-export-summary">Export monthly summary CSV</button>
+              </div>
+            </div>
             <div class="table-wrap">
               <table class="data" id="items-table">
                 <thead>
@@ -531,6 +540,93 @@
             </form>
           </div>
           <div id="recurring-list"></div>
+        </section>
+
+        <!-- PAYCHECK FORECAST -->
+        <section id="view-forecast" class="view">
+          <div class="page-head">
+            <div>
+              <span class="section-label">Cash flow</span>
+              <h1>Paycheck forecast
+                <button type="button" class="help-icon" data-help="Set how this household is paid: twice a month (15th and last day), every 2 weeks, or once a month. Then add repeating bills. Each pay window shows the paycheck, bills due in that window, and what is left.">?</button>
+              </h1>
+              <div class="sub">Current and upcoming pay windows, bills due, and what’s left</div>
+            </div>
+          </div>
+          <div class="form-panel write-only" style="margin-bottom:1.5rem">
+            <h2>Pay schedule</h2>
+            <form id="pay-schedule-form">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="pay-frequency">How you are paid</label>
+                  <select id="pay-frequency">
+                    <option value="semi_monthly">Twice a month (15th and last day)</option>
+                    <option value="biweekly">Every 2 weeks</option>
+                    <option value="monthly">Once a month</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="pay-amount">Take-home each paycheck ($)</label>
+                  <input id="pay-amount" class="input-money" type="number" min="0" step="0.01" />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group" id="pay-day-wrap">
+                  <label for="pay-day">Payday (monthly)</label>
+                  <input id="pay-day" type="number" min="1" max="31" value="1" />
+                </div>
+                <div class="form-group" id="pay-anchor-wrap">
+                  <label for="pay-anchor">A recent payday (every 2 weeks)</label>
+                  <input id="pay-anchor" type="date" />
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Save pay schedule</button>
+              <span id="pay-schedule-msg" class="form-hint" style="margin-left:0.75rem"></span>
+            </form>
+          </div>
+          <div class="form-panel write-only" style="margin-bottom:1.5rem">
+            <h2>Recurring bills for the forecast</h2>
+            <form id="forecast-bill-form">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="fb-name">Name</label>
+                  <input id="fb-name" type="text" required maxlength="120" placeholder="Rent, electric…" />
+                </div>
+                <div class="form-group">
+                  <label for="fb-amount">Amount ($)</label>
+                  <input id="fb-amount" class="input-money" type="number" min="0.01" step="0.01" required />
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="fb-cadence">Cadence</label>
+                  <select id="fb-cadence">
+                    <option value="monthly" selected>Every month</option>
+                    <option value="semi_monthly">Twice a month (15th and last day)</option>
+                    <option value="biweekly">Every 2 weeks</option>
+                    <option value="weekly">Every week</option>
+                    <option value="yearly">Once a year</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="fb-due-day">Due day of month</label>
+                  <input id="fb-due-day" type="number" min="1" max="31" value="1" />
+                </div>
+                <div class="form-group">
+                  <label for="fb-category">Category</label>
+                  <input id="fb-category" type="text" maxlength="64" placeholder="Housing, utilities…" />
+                </div>
+              </div>
+              <label style="display:flex;align-items:center;gap:0.5rem;margin:0.35rem 0 0.75rem">
+                <input type="checkbox" id="fb-active" checked style="width:auto" />
+                Active — include this bill in the forecast
+              </label>
+              <button class="btn btn-primary" type="submit">Add bill</button>
+              <span id="forecast-bill-msg" class="form-hint" style="margin-left:0.75rem"></span>
+            </form>
+          </div>
+          <div id="forecast-bills-list" style="margin-bottom:1.5rem"></div>
+          <div id="forecast-windows"></div>
         </section>
 
         <!-- LOANS -->
@@ -1588,6 +1684,26 @@
               </div>
               <p id="rescue-settings-code" class="mono text-primary" style="margin-top:0.75rem;font-size:1.05rem;letter-spacing:0.05em"></p>
               <p id="rescue-settings-msg" class="form-hint" style="margin-top:0.5rem"></p>
+            </div>
+            <div class="form-panel write-only backup-admin-only">
+              <h2>Sample household
+                <button type="button" class="help-icon" data-help="Loads example pay, bills, categories, and transactions so you can click around. It asks you to confirm first. If this household already has real numbers, it will not overwrite them unless you confirm again.">?</button>
+              </h2>
+              <p class="lead">New here? Load a realistic example household. This never runs unless you confirm.</p>
+              <div class="backup-actions">
+                <button class="btn btn-outline" type="button" id="btn-load-sample">Load sample household</button>
+              </div>
+              <p class="form-hint" id="sample-load-msg" style="margin-top:0.75rem"></p>
+            </div>
+            <div class="form-panel">
+              <h2>CSV export
+                <button type="button" class="help-icon" data-help="Download transactions or a month-by-month summary as a spreadsheet file. Formula-looking cells are saved as plain text.">?</button>
+              </h2>
+              <div class="backup-actions">
+                <button class="btn btn-outline" type="button" id="btn-export-transactions-settings">Export transactions CSV</button>
+                <button class="btn btn-outline" type="button" id="btn-export-summary-settings">Export monthly summary CSV</button>
+              </div>
+              <p class="form-hint" id="export-msg" style="margin-top:0.75rem"></p>
             </div>
             <div class="form-panel write-only backup-admin-only">
               <h2>Backup &amp; restore
