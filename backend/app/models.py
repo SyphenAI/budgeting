@@ -42,6 +42,12 @@ class Household(Base):
     idle_minutes: Mapped[int] = mapped_column(Integer, default=30)
     # Hash of the rescue code used to reset a password without wiping data.
     recovery_key_hash: Mapped[str] = mapped_column(String(255), default="")
+    # Household pay schedule for the paycheck forecast.
+    # semi_monthly = 15th and last day of the month; also biweekly | monthly.
+    pay_frequency: Mapped[str] = mapped_column(String(32), default="")
+    pay_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    pay_day: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    pay_anchor_date: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     items: Mapped[list["BudgetItem"]] = relationship(back_populates="household")
@@ -50,6 +56,7 @@ class Household(Base):
     debts: Mapped[list["Debt"]] = relationship(back_populates="household")
     investments: Mapped[list["Investment"]] = relationship(back_populates="household")
     jobs: Mapped[list["JobPay"]] = relationship(back_populates="household")
+    recurring_bills: Mapped[list["RecurringBill"]] = relationship(back_populates="household")
 
 
 class ItemName(Base):
@@ -234,11 +241,34 @@ class Investment(Base):
     household: Mapped[Household] = relationship(back_populates="investments")
 
 
+class RecurringBill(Base):
+    """Forecast bill: name, amount, due day / cadence, category, active toggle."""
+
+    __tablename__ = "recurring_bills"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    household_id: Mapped[int] = mapped_column(ForeignKey("households.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    amount: Mapped[float] = mapped_column(Float)
+    due_day: Mapped[int] = mapped_column(Integer, default=1)
+    due_month: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    cadence: Mapped[str] = mapped_column(String(32), default="monthly")
+    category: Mapped[str] = mapped_column(String(64), default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    anchor_date: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    household: Mapped[Household] = relationship(back_populates="recurring_bills")
+
+
 class SessionToken(Base):
     __tablename__ = "sessions"
 
+    # SHA-256 hex of the raw session token. The raw value lives only in the cookie.
     token: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     # Idle timeout: updated on each authenticated request
     last_seen: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Absolute expiry, independent of idle timeout.
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, default=None)

@@ -14,11 +14,12 @@ from fastapi.testclient import TestClient
 
 from backend.app.db import Base, SessionLocal, engine, migrate_sqlite
 from backend.app.main import app, pwd
-from backend.app.models import SessionToken, User
+from backend.app.models import BudgetItem, Goal, Household, RecurringBill, SessionToken, User
 from backend.app.seed import seed_if_empty
 
 
 NEW_PASSWORD = "twelve-chars!"
+CSRF = {"X-Requested-With": "XMLHttpRequest"}
 
 
 @pytest.fixture
@@ -30,6 +31,17 @@ def client():
         seed_if_empty(db)
         db.query(SessionToken).delete()
         db.query(User).filter(User.username != "admin").delete()
+        db.query(BudgetItem).delete()
+        db.query(RecurringBill).delete()
+        db.query(Goal).delete()
+        hh = db.query(Household).first()
+        if hh:
+            hh.name = "My Household"
+            hh.pay_frequency = ""
+            hh.pay_amount = 0
+            hh.pay_day = None
+            hh.pay_anchor_date = None
+            hh.onboarding_done = False
         admin = db.query(User).filter(User.username == "admin").first()
         assert admin is not None
         admin.password_hash = pwd.hash("admin")
@@ -43,17 +55,26 @@ def client():
         yield test_client
 
 
-def auth_header(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
+def auth_header(token: str | None = None) -> dict[str, str]:
+    headers = dict(CSRF)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def login(client: TestClient, username: str = "admin", password: str = "admin") -> dict:
-    response = client.post("/api/login", json={"username": username, "password": password})
+    response = client.post(
+        "/api/login",
+        json={"username": username, "password": password},
+        headers=CSRF,
+    )
     assert response.status_code == 200, response.text
-    return response.json()
+    data = response.json()
+    data["cookie"] = response.cookies.get("hm_session") or client.cookies.get("hm_session")
+    return data
 
 
-def finish_password_change(client: TestClient, token: str, current: str = "admin") -> None:
+def finish_password_change(client: TestClient, token: str | None = None, current: str = "admin") -> None:
     response = client.post(
         "/api/me/password",
         headers=auth_header(token),

@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Optional
 
 import shutil
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from passlib.context import CryptContext
@@ -29,6 +29,7 @@ from .models import (
     Investment,
     ItemName,
     JobPay,
+    RecurringBill,
     SessionToken,
     User,
 )
@@ -64,8 +65,13 @@ from .schemas import (
     ItemNameOut,
     JobPayCreate,
     JobPayOut,
+    DemoLoadRequest,
     LoginRequest,
     LoginResponse,
+    PayScheduleUpdate,
+    RecurringBillCreate,
+    RecurringBillOut,
+    RecurringBillUpdate,
     MemberCreate,
     MemberOut,
     MetricsResponse,
@@ -130,6 +136,17 @@ from .security import (
     require_new_password,
     updater_disabled,
 )
+from .session_auth import (
+    clear_session_cookie,
+    enforce_csrf,
+    hash_session_token,
+    session_expiry,
+    session_token_from_request,
+    set_session_cookie,
+)
+from .cashflow import PAY_FREQUENCIES, forecast_windows
+from .csv_export import monthly_summary_csv, transactions_csv
+from .demo_household import household_has_real_data, load_sample_household
 
 pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -168,6 +185,14 @@ app = FastAPI(
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    try:
+        enforce_csrf(request)
+    except HTTPException as exc:
+        response = JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+        headers = DOCS_SECURITY_HEADERS if _DOCS_ENABLED else SECURITY_HEADERS
+        for key, value in headers.items():
+            response.headers.setdefault(key, value)
+        return response
     response = await call_next(request)
     headers = DOCS_SECURITY_HEADERS if _DOCS_ENABLED else SECURITY_HEADERS
     for key, value in headers.items():
@@ -190,17 +215,22 @@ def on_startup() -> None:
 
 def current_user(
     request: Request,
-    authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ) -> User:
-    if not authorization or not authorization.lower().startswith("bearer "):
+    raw = session_token_from_request(request)
+    if not raw:
         raise HTTPException(status_code=401, detail="Login required")
-    token = authorization.split(" ", 1)[1].strip()
-    row = db.get(SessionToken, token)
+    row = db.get(SessionToken, hash_session_token(raw))
     if not row:
         raise HTTPException(status_code=401, detail="Invalid or expired session")
 
     now = datetime.utcnow()
+    expires = getattr(row, "expires_at", None)
+    if expires and now > expires:
+        db.delete(row)
+        db.commit()
+        raise HTTPException(status_code=401, detail="Session expired. Sign in again.")
+
     last = getattr(row, "last_seen", None) or row.created_at or now
     idle_minutes = _idle_minutes(db)
     idle_seconds = (now - last).total_seconds()
@@ -247,11 +277,9 @@ def _require_backup_role(user: User) -> None:
         raise HTTPException(status_code=403, detail=BACKUP_ROLE_DETAIL)
 
 
-def _session_token_from_header(authorization: Optional[str]) -> Optional[str]:
-    if not authorization or not authorization.lower().startswith("bearer "):
-        return None
-    token = authorization.split(" ", 1)[1].strip()
-    return token or None
+def _session_hash_from_request(request: Request) -> Optional[str]:
+    raw = session_token_from_request(request)
+    return hash_session_token(raw) if raw else None
 
 
 def _revoke_other_sessions(db: Session, user_id: int, keep_token: Optional[str]) -> None:
@@ -291,6 +319,10 @@ def _household_out(hh: Household) -> HouseholdOut:
         state=getattr(hh, "state", "") or "",
         idle_minutes=_clamp_idle(getattr(hh, "idle_minutes", DEFAULT_IDLE_MINUTES)),
         has_recovery_key=bool(getattr(hh, "recovery_key_hash", "") or ""),
+        pay_frequency=getattr(hh, "pay_frequency", "") or "",
+        pay_amount=float(getattr(hh, "pay_amount", 0) or 0),
+        pay_day=getattr(hh, "pay_day", None),
+        pay_anchor_date=getattr(hh, "pay_anchor_date", None),
     )
 
 
@@ -305,7 +337,7 @@ def _clamp_idle(raw) -> int:
 # ── Auth ──────────────────────────────────────────────────────────
 
 @app.post("/api/login", response_model=LoginResponse)
-def login(body: LoginRequest, db: Session = Depends(get_db)):
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     username = body.username.strip()
     if not allow_login_attempt(username):
         raise HTTPException(status_code=429, detail=LOGIN_RETRY_DETAIL)
@@ -319,30 +351,39 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
     clear_login_failures(username)
     token = secrets.token_hex(32)
     now = datetime.utcnow()
-    db.add(SessionToken(token=token, user_id=user.id, created_at=now, last_seen=now))
+    db.add(
+        SessionToken(
+            token=hash_session_token(token),
+            user_id=user.id,
+            created_at=now,
+            last_seen=now,
+            expires_at=session_expiry(now),
+        )
+    )
     db.commit()
-    return LoginResponse(
-        token=token,
+    payload = LoginResponse(
         display_name=user.display_name or user.username,
         username=user.username,
         role=user.role,
         must_change_password=bool(getattr(user, "must_change_password", False)),
         idle_minutes=_idle_minutes(db),
     )
+    response = JSONResponse(payload.model_dump())
+    set_session_cookie(response, request, token)
+    return response
 
 
 @app.post("/api/logout")
-def logout(
-    authorization: Optional[str] = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
-        row = db.get(SessionToken, token)
+def logout(request: Request, db: Session = Depends(get_db)):
+    raw = session_token_from_request(request)
+    if raw:
+        row = db.get(SessionToken, hash_session_token(raw))
         if row:
             db.delete(row)
             db.commit()
-    return {"ok": True}
+    response = JSONResponse({"ok": True})
+    clear_session_cookie(response, request)
+    return response
 
 
 @app.get("/api/me")
@@ -359,7 +400,7 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
 @app.post("/api/me/password")
 def change_password(
     body: PasswordChangeRequest,
-    authorization: Optional[str] = Header(default=None),
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -380,7 +421,7 @@ def change_password(
     if not (getattr(hh, "recovery_key_hash", "") or ""):
         rescue_code = make_rescue_code()
         hh.recovery_key_hash = pwd.hash(normalize_rescue_code(rescue_code))
-    keep = _session_token_from_header(authorization)
+    keep = _session_hash_from_request(request)
     _revoke_other_sessions(db, user.id, keep)
     db.commit()
     return {
@@ -499,6 +540,16 @@ def household_update(
         hh.state = st if st.isalpha() and len(st) == 2 else ""
     if body.idle_minutes is not None:
         hh.idle_minutes = _clamp_idle(body.idle_minutes)
+    if body.pay_frequency is not None:
+        freq = (body.pay_frequency or "").strip().lower()
+        hh.pay_frequency = freq if freq in PAY_FREQUENCIES else ""
+    if body.pay_amount is not None:
+        hh.pay_amount = max(float(body.pay_amount), 0.0)
+    if body.pay_day is not None:
+        day = int(body.pay_day)
+        hh.pay_day = None if day <= 0 else max(1, min(day, 31))
+    if body.pay_anchor_date is not None:
+        hh.pay_anchor_date = body.pay_anchor_date
     db.commit()
     db.refresh(hh)
     return _household_out(hh)
@@ -3431,6 +3482,243 @@ def import_commit(
 
 
 # ── Static frontend ───────────────────────────────────────────────
+
+def _require_owner_or_partner(user: User) -> None:
+    if not can_manage_backup_file(user.role):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the owner or partner login can load the sample household.",
+        )
+
+
+def _bill_out(row: RecurringBill) -> RecurringBillOut:
+    return RecurringBillOut(
+        id=row.id,
+        name=row.name,
+        amount=float(row.amount),
+        due_day=int(row.due_day or 1),
+        due_month=getattr(row, "due_month", None),
+        cadence=row.cadence or "monthly",
+        category=row.category or "",
+        active=bool(row.active),
+        anchor_date=getattr(row, "anchor_date", None),
+    )
+
+
+# ── Pay schedule, recurring bills, paycheck forecast ─────────────
+
+@app.get("/api/pay-schedule")
+def get_pay_schedule(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    hh = get_household(db)
+    return {
+        "pay_frequency": getattr(hh, "pay_frequency", "") or "",
+        "pay_amount": float(getattr(hh, "pay_amount", 0) or 0),
+        "pay_day": getattr(hh, "pay_day", None),
+        "pay_anchor_date": (
+            hh.pay_anchor_date.isoformat() if getattr(hh, "pay_anchor_date", None) else None
+        ),
+    }
+
+
+@app.put("/api/pay-schedule")
+def put_pay_schedule(
+    body: PayScheduleUpdate,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    hh.pay_frequency = body.pay_frequency
+    hh.pay_amount = float(body.pay_amount)
+    hh.pay_day = body.pay_day
+    hh.pay_anchor_date = body.pay_anchor_date
+    if body.pay_frequency == "monthly" and not hh.pay_day:
+        hh.pay_day = body.pay_anchor_date.day if body.pay_anchor_date else 1
+    if body.pay_frequency == "biweekly" and not hh.pay_anchor_date:
+        hh.pay_anchor_date = date.today()
+    db.commit()
+    db.refresh(hh)
+    return get_pay_schedule(user, db)
+
+
+@app.get("/api/recurring-bills", response_model=list[RecurringBillOut])
+def list_forecast_bills(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    hh = get_household(db)
+    rows = (
+        db.query(RecurringBill)
+        .filter(RecurringBill.household_id == hh.id)
+        .order_by(RecurringBill.due_day, RecurringBill.name)
+        .all()
+    )
+    return [_bill_out(r) for r in rows]
+
+
+@app.post("/api/recurring-bills", response_model=RecurringBillOut)
+def create_forecast_bill(
+    body: RecurringBillCreate,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    row = RecurringBill(
+        household_id=hh.id,
+        name=body.name.strip(),
+        amount=float(body.amount),
+        due_day=int(body.due_day),
+        due_month=body.due_month,
+        cadence=body.cadence,
+        category=(body.category or "").strip(),
+        active=bool(body.active),
+        anchor_date=body.anchor_date,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _bill_out(row)
+
+
+@app.patch("/api/recurring-bills/{bill_id}", response_model=RecurringBillOut)
+def update_forecast_bill(
+    bill_id: int,
+    body: RecurringBillUpdate,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    row = (
+        db.query(RecurringBill)
+        .filter(RecurringBill.id == bill_id, RecurringBill.household_id == hh.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    data = body.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        data["name"] = data["name"].strip()
+    if "category" in data and data["category"] is not None:
+        data["category"] = data["category"].strip()
+    for key, value in data.items():
+        setattr(row, key, value)
+    db.commit()
+    db.refresh(row)
+    return _bill_out(row)
+
+
+@app.delete("/api/recurring-bills/{bill_id}")
+def delete_forecast_bill(
+    bill_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    row = (
+        db.query(RecurringBill)
+        .filter(RecurringBill.id == bill_id, RecurringBill.household_id == hh.id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Bill not found")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/paycheck-forecast")
+def paycheck_forecast(
+    windows: int = Query(default=4, ge=1, le=12),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    today = date.today()
+    freq = (getattr(hh, "pay_frequency", "") or "").strip().lower()
+    bills = (
+        db.query(RecurringBill)
+        .filter(RecurringBill.household_id == hh.id)
+        .all()
+    )
+    payload = {
+        "today": today.isoformat(),
+        "pay_frequency": freq,
+        "pay_amount": float(getattr(hh, "pay_amount", 0) or 0),
+        "pay_day": getattr(hh, "pay_day", None),
+        "pay_anchor_date": (
+            hh.pay_anchor_date.isoformat() if getattr(hh, "pay_anchor_date", None) else None
+        ),
+        "windows": [],
+        "needs_schedule": freq not in PAY_FREQUENCIES,
+    }
+    if freq in PAY_FREQUENCIES:
+        payload["windows"] = forecast_windows(
+            today,
+            freq,
+            float(getattr(hh, "pay_amount", 0) or 0),
+            bills,
+            pay_day=getattr(hh, "pay_day", None),
+            anchor=getattr(hh, "pay_anchor_date", None),
+            count=windows,
+        )
+    return payload
+
+
+# ── Sample household ─────────────────────────────────────────────
+
+@app.post("/api/demo/load")
+def load_demo_household(
+    body: DemoLoadRequest,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_owner_or_partner(user)
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirm that you want to load the sample household.",
+        )
+    hh = get_household(db)
+    if household_has_real_data(db, hh.id) and not body.overwrite:
+        raise HTTPException(
+            status_code=409,
+            detail="This household already has budget data. Confirm overwrite to replace it with the sample.",
+        )
+    try:
+        return load_sample_household(db, hh, overwrite=bool(body.overwrite))
+    except ValueError:
+        raise HTTPException(
+            status_code=409,
+            detail="This household already has budget data. Confirm overwrite to replace it with the sample.",
+        )
+
+
+# ── CSV export ───────────────────────────────────────────────────
+
+def _csv_download(content: str, filename: str) -> StreamingResponse:
+    data = content.encode("utf-8")
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/export/transactions.csv")
+def export_transactions(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    hh = get_household(db)
+    stamp = date.today().isoformat()
+    return _csv_download(
+        transactions_csv(db, hh.id),
+        f"household-transactions-{stamp}.csv",
+    )
+
+
+@app.get("/api/export/monthly-summary.csv")
+def export_monthly_summary(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    hh = get_household(db)
+    stamp = date.today().isoformat()
+    return _csv_download(
+        monthly_summary_csv(db, hh.id),
+        f"household-monthly-summary-{stamp}.csv",
+    )
+
 
 if BRAND.exists():
     app.mount("/brand", StaticFiles(directory=str(BRAND)), name="brand")

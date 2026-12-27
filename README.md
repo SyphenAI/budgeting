@@ -1,8 +1,56 @@
 # Household Money
 
-A family budget that lives on **your** Windows computer. Bills, pay, cards, and a month calendar. Nothing is sent to a bank app or the cloud.
+A family budget that lives on **your** computer or NAS. Bills, pay, cards, and a month calendar. Nothing is sent to a bank app or the cloud.
 
 You do **not** need to know how to code.
+
+---
+
+## Docker quickstart
+
+Copy-paste these after you install Docker. The app listens on port **50100**. First login is `admin` / `admin`; you must set a password of at least 12 characters.
+
+### Windows (Docker Desktop)
+
+1. Install [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) and wait until it says **running**.
+2. Download this repo (green **Code** → **Download ZIP**) and unzip it.
+3. In PowerShell, from the unzipped folder:
+
+```
+docker compose up --build -d
+```
+
+4. Open **http://127.0.0.1:50100**
+
+Or right-click **`docker-start.bat`** → **Run as administrator**. Stop with **`docker-stop.bat`**.
+
+### macOS (Docker Desktop)
+
+1. Install [Docker Desktop for Mac](https://www.docker.com/products/docker-desktop/) and wait until it is running.
+2. Download this repo and open Terminal in that folder.
+3. Run:
+
+```
+docker compose up --build -d
+```
+
+4. Open **http://127.0.0.1:50100**
+
+Stop later with `docker compose down`. Budget numbers stay in the `data` folder.
+
+### Synology NAS (Container Manager)
+
+Use the hardened Compose file. It mounts only `./data`, turns the in-app updater off, and runs as uid 10001 with a read-only root filesystem.
+
+```
+mkdir -p data
+sudo chown -R 10001:10001 data
+docker compose -f docker-compose.synology.yml up --build -d
+```
+
+Then open `http://<nas-ip>:50100`. Plain LAN HTTP (for example `http://192.168.1.24:50100`) is supported.
+
+New install? After you change the password, open **Household** → **Load sample household** to explore with example pay, bills, and transactions. Confirm first — it will not overwrite real budget data unless you confirm again.
 
 ---
 
@@ -161,6 +209,7 @@ Your budget lives in the **`data`** folder. Stopping the app does **not** delete
 | **Home** | Month calendar, cash, spent/income, charts |
 | **Money in / out** | One-time items, bank balance, edits |
 | **Recurring** | Monthly / every-2-weeks bills and pay |
+| **Paycheck forecast** | Pay windows, bills due, and what’s left after each paycheck |
 | **Pay stub** | Job PDF + “put pay on the calendar” |
 | **Cards** | Credit card PDFs, APR, auto-pay, repeating card charges |
 | **Subscriptions** | Streaming / Apple-style repeats |

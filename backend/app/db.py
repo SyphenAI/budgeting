@@ -54,6 +54,11 @@ def migrate_sqlite() -> None:
                         "WHERE last_seen IS NULL"
                     )
                 )
+            if "expires_at" not in scols:
+                conn.execute(text("ALTER TABLE sessions ADD COLUMN expires_at DATETIME"))
+                # Old rows stored the raw token. Drop them so nobody stays signed
+                # in with a plaintext secret after the hash upgrade.
+                conn.execute(text("DELETE FROM sessions"))
         if "households" in insp.get_table_names():
             hcols = {c["name"] for c in insp.get_columns("households")}
             if "safety_threshold" not in hcols:
@@ -99,6 +104,24 @@ def migrate_sqlite() -> None:
                         "VARCHAR(255) NOT NULL DEFAULT ''"
                     )
                 )
+            if "pay_frequency" not in hcols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE households ADD COLUMN pay_frequency "
+                        "VARCHAR(32) NOT NULL DEFAULT ''"
+                    )
+                )
+            if "pay_amount" not in hcols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE households ADD COLUMN pay_amount "
+                        "FLOAT NOT NULL DEFAULT 0"
+                    )
+                )
+            if "pay_day" not in hcols:
+                conn.execute(text("ALTER TABLE households ADD COLUMN pay_day INTEGER"))
+            if "pay_anchor_date" not in hcols:
+                conn.execute(text("ALTER TABLE households ADD COLUMN pay_anchor_date DATE"))
         if "budget_items" in insp.get_table_names():
             icols = {c["name"] for c in insp.get_columns("budget_items")}
             if "repeat_until" not in icols:
