@@ -2021,9 +2021,49 @@ def _dedupe_named_monthlies(db: Session, household_id: int, name: str) -> None:
     db.commit()
 
 
+def _card_min_bill_name(debt: Debt) -> str:
+    return f"Card min: {debt.name}"[:120]
+
+
+def _card_min_calendar_items(db: Session, household_id: int, debt: Debt) -> list[BudgetItem]:
+    """Calendar bills that represent this card's minimum payment.
+
+    Matches the current 'Card min: {name}' series first, then a last-4 fallback
+    for older copies whose name drifted before a rename sync.
+    """
+    name = _card_min_bill_name(debt)
+    rows = (
+        db.query(BudgetItem)
+        .filter(
+            BudgetItem.household_id == household_id,
+            BudgetItem.name == name,
+        )
+        .all()
+    )
+    if rows:
+        return rows
+    last4 = (getattr(debt, "last4", None) or "").strip()
+    if not last4:
+        return []
+    return (
+        db.query(BudgetItem)
+        .filter(
+            BudgetItem.household_id == household_id,
+            BudgetItem.name.like("Card min:%"),
+            BudgetItem.name.like(f"%{last4}%"),
+        )
+        .all()
+    )
+
+
+def _card_min_on_calendar(db: Session, household_id: int, debt: Debt) -> bool:
+    """True when at least one live calendar bill exists for this card's min payment."""
+    return bool(_card_min_calendar_items(db, household_id, debt))
+
+
 def _sync_card_min_bill(db: Session, hh: Household, debt: Debt, old_name: str | None = None) -> None:
     """Keep the calendar 'Card min' bill in sync when you rename or change autopay."""
-    names = [f"Card min: {debt.name}"[:120]]
+    names = [_card_min_bill_name(debt)]
     if old_name and old_name != debt.name:
         names.append(f"Card min: {old_name}"[:120])
     rows = (
@@ -2036,7 +2076,7 @@ def _sync_card_min_bill(db: Session, hh: Household, debt: Debt, old_name: str | 
     )
     if not rows:
         return
-    new_name = f"Card min: {debt.name}"[:120]
+    new_name = _card_min_bill_name(debt)
     due_day = debt.due_date.day if debt.due_date else None
     for row in rows:
         row.name = new_name
@@ -2051,9 +2091,13 @@ def _sync_card_min_bill(db: Session, hh: Household, debt: Debt, old_name: str | 
 
 def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
     if not debt.min_payment or float(debt.min_payment) <= 0:
-        return {"created": False, "message": "No minimum payment to put on the calendar."}
+        return {
+            "created": False,
+            "on_calendar": False,
+            "message": "No minimum payment to put on the calendar.",
+        }
     due = debt.due_date or _plan_date(date.today().year, date.today().month)
-    name = f"Card min: {debt.name}"[:120]
+    name = _card_min_bill_name(debt)
     year, month = due.year, due.month
     existing = _item_in_month(db, hh.id, name, year, month)
     if existing is None and (debt.last4 or ""):
@@ -2070,6 +2114,24 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
             )
             .first()
         )
+    if existing is None:
+        # Series already lives on another month (this month skipped, later copy remains).
+        others = _card_min_calendar_items(db, hh.id, debt)
+        if others:
+            for row in others:
+                row.name = name
+                row.amount = float(debt.min_payment)
+                row.item_type = "bill"
+                row.frequency = "monthly"
+            db.commit()
+            _dedupe_named_monthlies(db, hh.id, name)
+            latest = sorted(others, key=lambda row: (row.due_date or date.min, row.id))[-1]
+            return {
+                "created": False,
+                "on_calendar": True,
+                "item_id": latest.id,
+                "message": f"Updated {name} on the calendar ({float(debt.min_payment):.2f}).",
+            }
     if existing:
         existing.name = name
         existing.amount = float(debt.min_payment)
@@ -2080,6 +2142,7 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
         _dedupe_named_monthlies(db, hh.id, name)
         return {
             "created": False,
+            "on_calendar": True,
             "item_id": existing.id,
             "message": f"Updated {name} on the calendar ({float(debt.min_payment):.2f}).",
         }
@@ -2101,6 +2164,7 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
     _dedupe_named_monthlies(db, hh.id, name)
     return {
         "created": True,
+        "on_calendar": True,
         "item_id": item.id,
         "message": f"Added {name} ({float(debt.min_payment):.2f}) as a monthly bill.",
     }
@@ -2464,6 +2528,7 @@ def list_cards(user: User = Depends(current_user), db: Session = Depends(get_db)
         cards.append(
             {
                 **_debt_out(d, db).model_dump(),
+                "min_on_calendar": _card_min_on_calendar(db, hh.id, d),
                 "recent": [
                     {
                         "date": t.txn_date.isoformat(),
