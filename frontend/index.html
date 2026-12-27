@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.11.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.11.0" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.11.0" defer></script>
-  <script src="/static/js/app.js?v=1.11.0" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.12.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.12.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.12.0" defer></script>
+  <script src="/static/js/app.js?v=1.12.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -1151,16 +1151,17 @@
               <span id="card-man-msg" class="form-hint" style="margin-left:0.75rem"></span>
             </form>
           </div>
-          <div class="form-panel write-only" style="margin-bottom:1.5rem">
-            <h2>Upload a card statement</h2>
-            <p class="lead">Chase credit-card PDF from chase.com (not a photo). Checking statements still go under Import.</p>
+          <div class="form-panel write-only card-upload-panel" style="margin-bottom:1.5rem">
+            <h2>Upload card statements</h2>
+            <p class="lead">Chase credit-card PDFs from chase.com (not photos). Select one statement, or several at once — for example 7 months in one go. Checking statements still go under Import.</p>
             <div class="form-row">
               <div class="form-group">
-                <label for="card-stmt-file">PDF file</label>
-                <input type="file" id="card-stmt-file" accept=".pdf,application/pdf" />
+                <label for="card-stmt-file">PDF files</label>
+                <input type="file" id="card-stmt-file" accept=".pdf,application/pdf" multiple />
+                <div class="form-hint">You can select one PDF or a batch of credit-card statements.</div>
               </div>
             </div>
-            <button class="btn btn-outline" type="button" id="btn-card-preview">Read statement</button>
+            <button class="btn btn-outline" type="button" id="btn-card-preview">Read statements</button>
             <span id="card-preview-msg" class="form-hint" style="margin-left:0.75rem"></span>
             <div id="card-preview-box" style="display:none;margin-top:1rem">
               <div id="card-preview-stats" class="metrics-grid" style="margin-bottom:1rem"></div>
@@ -1220,6 +1221,34 @@
                   <tbody></tbody>
                 </table>
               </div>
+            </div>
+            <div id="card-batch-box" style="display:none;margin-top:1rem">
+              <p class="lead" id="card-batch-lead" style="margin-bottom:0.85rem">Review each statement, uncheck any you want to skip, then save the selected ones.</p>
+              <div class="table-wrap" style="margin-top:0.5rem">
+                <table class="data" id="card-batch-table">
+                  <thead>
+                    <tr>
+                      <th>Save</th>
+                      <th>File</th>
+                      <th>Card</th>
+                      <th>Statement</th>
+                      <th class="num">New balance</th>
+                      <th class="num">Min payment</th>
+                      <th>Due</th>
+                      <th class="num">APR</th>
+                      <th class="num">Interest</th>
+                      <th class="num">Charges</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <label style="display:flex;align-items:center;gap:0.5rem;margin:0.85rem 0 0.75rem">
+                <input type="checkbox" id="card-batch-put-min" checked style="width:auto" />
+                Put the newest auto-pay amount for each card on the calendar as a monthly bill
+              </label>
+              <button class="btn btn-primary" type="button" id="btn-card-batch-apply">Save all selected statements</button>
+              <span id="card-batch-apply-msg" class="form-hint" style="margin-left:0.75rem"></span>
             </div>
           </div>
           <div id="cards-list"></div>
