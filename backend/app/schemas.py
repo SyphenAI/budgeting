@@ -410,7 +410,7 @@ class CardTxnIn(BaseModel):
 
 class CardApplyRequest(BaseModel):
     debt_id: Optional[int] = None
-    name: str = "Chase card"
+    name: str = "Credit card"
     last4: str = ""
     new_balance: float = Field(ge=0)
     apr: float = Field(default=0, ge=0)

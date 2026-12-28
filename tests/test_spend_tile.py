@@ -15,12 +15,12 @@ def _ready(client):
     return auth_header()
 
 
-def test_version_is_1_15_0():
+def test_version_is_1_16_0():
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "1.15.0"
+    assert version == "1.16.0"
     index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "v=1.15.0" in index
-    assert "v=1.14.0" not in index
+    assert "v=1.16.0" in index
+    assert "v=1.15.0" not in index
 
 
 def test_spend_tile_markup_is_compact_and_drillable():
@@ -33,6 +33,8 @@ def test_spend_tile_markup_is_compact_and_drillable():
     assert 'id="chart-category"' in index
     assert 'id="spend-tab-legend"' in index
     assert 'id="spend-tab-detail"' in index
+    assert 'id="spend-month"' in index
+    assert "spend-month-pill" in index
     assert "spend-donut-wrap" in index
     assert "onclick=" not in index.lower()
     assert "onkeydown=" not in index.lower()
@@ -52,6 +54,9 @@ def test_spend_tile_markup_is_compact_and_drillable():
     assert "data-home-spend-cat" in js
     assert "cutout: \"62%\"" in js
     assert "legend: { display: false }" in js
+    assert "/api/cards/spend?month=" in js
+    assert "All months" in js
+    assert "spend-month" in js
 
 
 def test_analyze_card_spend_includes_item_rows_for_drilldown():
