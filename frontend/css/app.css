@@ -548,12 +548,16 @@ h2 .help-icon,
 }
 .snap-tally.positive { color: var(--money-positive); }
 .snap-tally.negative { color: var(--money-negative); }
+.snapshot-hero .stat {
+  padding: 0.95rem 1rem;
+}
 .snap-after-ef {
   margin-top: 0.35rem;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
+  white-space: nowrap;
 }
 .snap-after-ef.positive { color: var(--money-positive); }
 .snap-after-ef.negative { color: var(--money-negative); }
@@ -572,10 +576,10 @@ h2 .help-icon,
   color: var(--brand-light);
 }
 .ef-progress {
-  height: 6px;
-  margin-top: 0.45rem;
+  height: 8px;
+  margin-top: 0.5rem;
   border-radius: 99px;
-  background: var(--bg-dark-3);
+  background: var(--border-hover);
   overflow: hidden;
 }
 .ef-progress > span {
