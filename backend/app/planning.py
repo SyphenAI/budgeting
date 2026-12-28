@@ -2,7 +2,7 @@
 Rule-based planning helpers (no AI).
 
 Goals: remaining, % complete, suggested monthly to hit a date, ETA from contribution.
-Debts: avalanche (highest APR first) vs snowball (lowest balance first) amortization.
+Debts: avalanche, snowball, quick-win avalanche (hybrid), and minimums-only amortization.
 """
 
 from __future__ import annotations
@@ -11,6 +11,9 @@ from calendar import monthrange
 from copy import deepcopy
 from datetime import date
 from typing import Any
+
+QUICK_WIN_THRESHOLD = 500.0
+DEBT_STRATEGIES = ("avalanche", "snowball", "hybrid", "minimums")
 
 
 def goal_metrics(
@@ -70,19 +73,107 @@ def _add_months(d: date, n: int) -> date:
     return date(y, m, min(d.day, last))
 
 
+def monthly_pay_income(pay_frequency: str, pay_amount: float) -> float:
+    """Convert a paycheck amount + cadence into a typical monthly income figure."""
+    freq = (pay_frequency or "").strip().lower().replace("-", "_")
+    amount = max(float(pay_amount or 0), 0.0)
+    if freq in ("semi_monthly", "semimonthly"):
+        return round(amount * 2, 2)
+    if freq == "biweekly":
+        return round(amount * 26 / 12, 2)
+    if freq == "weekly":
+        return round(amount * 52 / 12, 2)
+    if freq == "monthly":
+        return round(amount, 2)
+    return 0.0
+
+
+def monthly_recurring_amount(amount: float, cadence: str) -> float:
+    """Convert a recurring bill into a typical monthly cost."""
+    cad = (cadence or "monthly").strip().lower().replace("-", "_")
+    amt = max(float(amount or 0), 0.0)
+    if cad == "weekly":
+        return amt * 52 / 12
+    if cad == "biweekly":
+        return amt * 26 / 12
+    if cad in ("semi_monthly", "semimonthly"):
+        return amt * 2
+    if cad == "yearly":
+        return amt / 12
+    return amt
+
+
+def household_monthly_surplus(
+    *,
+    pay_frequency: str = "",
+    pay_amount: float = 0.0,
+    recurring_bills: list[Any] | None = None,
+    debt_minimums: float = 0.0,
+    fallback_month_income: float | None = None,
+) -> dict[str, Any]:
+    """
+    Monthly income minus recurring bills.
+
+    extra_available also subtracts listed debt minimums so the leftover can be
+    used as the extra debt payment without covering mins twice.
+    """
+    income = monthly_pay_income(pay_frequency, pay_amount)
+    income_source = "pay_schedule"
+    if income <= 0 and fallback_month_income is not None:
+        income = max(float(fallback_month_income or 0), 0.0)
+        income_source = "this_month" if income > 0 else "none"
+
+    bills_total = 0.0
+    for bill in recurring_bills or []:
+        if isinstance(bill, dict):
+            active = bool(bill.get("active", True))
+            amount = bill.get("amount", 0)
+            cadence = bill.get("cadence", "monthly")
+        else:
+            active = bool(getattr(bill, "active", True))
+            amount = getattr(bill, "amount", 0)
+            cadence = getattr(bill, "cadence", "monthly")
+        if not active:
+            continue
+        bills_total += monthly_recurring_amount(amount, cadence)
+    bills_total = round(bills_total, 2)
+    mins = round(max(float(debt_minimums or 0), 0.0), 2)
+    surplus = round(income - bills_total, 2)
+    extra_available = round(income - bills_total - mins, 2)
+    return {
+        "monthly_income": round(income, 2),
+        "monthly_recurring_bills": bills_total,
+        "monthly_debt_minimums": mins,
+        "monthly_surplus": surplus,
+        "extra_available": extra_available,
+        "income_source": income_source,
+        "available": income > 0,
+    }
+
+
 def simulate_debt_paydown(
     debts: list[dict[str, Any]],
     strategy: str = "avalanche",
     extra_monthly: float = 0.0,
     start: date | None = None,
     max_months: int = 600,
+    quick_win_threshold: float = QUICK_WIN_THRESHOLD,
 ) -> dict[str, Any]:
     """
     debts: [{id, name, balance, apr, min_payment}, ...]
-    strategy: avalanche | snowball
+    strategy: avalanche | snowball | hybrid | minimums
+
+    Each month: accrue interest, pay every stated minimum, then put leftover
+    budget (extra plus any unused/freed minimums) onto one target debt.
     """
     start = start or date.today()
+    strategy = (strategy or "avalanche").strip().lower()
+    if strategy not in DEBT_STRATEGIES:
+        strategy = "avalanche"
     extra_monthly = max(float(extra_monthly or 0), 0.0)
+    if strategy == "minimums":
+        extra_monthly = 0.0
+    threshold = max(float(quick_win_threshold or QUICK_WIN_THRESHOLD), 0.0)
 
     books = []
     for d in debts:
@@ -93,41 +184,55 @@ def simulate_debt_paydown(
             {
                 "id": d.get("id"),
                 "name": str(d["name"]),
+                "starting_balance": round(bal, 2),
                 "balance": bal,
                 "apr": max(float(d.get("apr") or 0), 0.0),
                 "min_payment": max(float(d.get("min_payment") or 0), 0.0),
                 "kind": str(d.get("kind") or "card"),
             }
         )
+    _assign_labels(books)
 
+    empty = {
+        "strategy": strategy,
+        "strategy_label": _label(strategy),
+        "strategy_blurb": _blurb(strategy, threshold),
+        "extra_monthly": extra_monthly,
+        "total_min_payments": 0.0,
+        "monthly_budget": extra_monthly,
+        "months": 0,
+        "total_interest": 0.0,
+        "total_paid": 0.0,
+        "debt_free_label": "No debts",
+        "payoff_order": [],
+        "payoff_sequence": [],
+        "first_paid_off": "",
+        "first_extra_target": "",
+        "paid_off": True,
+        "stalled": False,
+        "remaining_balance": 0.0,
+        "warning": "",
+        "quick_win_threshold": threshold,
+        "steps": [],
+    }
     if not books:
-        return {
-            "strategy": strategy,
-            "strategy_label": _label(strategy),
-            "strategy_blurb": _blurb(strategy),
-            "extra_monthly": extra_monthly,
-            "total_min_payments": 0.0,
-            "monthly_budget": extra_monthly,
-            "months": 0,
-            "total_interest": 0.0,
-            "total_paid": 0.0,
-            "debt_free_label": "No debts",
-            "payoff_order": [],
-            "steps": [],
-        }
+        return empty
 
     total_min = sum(b["min_payment"] for b in books)
     monthly_budget = total_min + extra_monthly
+    extra_rank = _extra_target_ranks(books, strategy, threshold)
 
-    # Guard: each min must at least cover a bit of principal long-term; still allow run
     steps: list[dict] = []
     payoff_order: list[str] = []
+    payoff_month: dict[str, int] = {}
     total_interest = 0.0
     total_paid = 0.0
     working = deepcopy(books)
+    stalled = False
+    warning = ""
 
     for month_i in range(1, max_months + 1):
-        # Accrue interest
+        # Accrue interest: balance * (apr / 100) / 12
         for b in working:
             if b["balance"] <= 0:
                 continue
@@ -140,48 +245,48 @@ def simulate_debt_paydown(
         if not active:
             break
 
-        # Minimums first
-        payments: dict[str, float] = {b["name"]: 0.0 for b in working}
+        payments: dict[str, float] = {b["label"]: 0.0 for b in working}
         paid_off_this: list[str] = []
+        starting_balances = {b["label"]: b["balance"] for b in working}
 
+        # Minimums first — never more than the current balance.
         for b in active:
             pay = min(b["min_payment"], b["balance"])
-            # If min is 0, still require a tiny payment floor later via extra
-            if pay <= 0 and b["balance"] > 0:
-                pay = min(25.0, b["balance"])  # floor so zero-min debts still move
+            if pay <= 0:
+                continue
             b["balance"] = round(b["balance"] - pay, 2)
-            payments[b["name"]] = round(payments[b["name"]] + pay, 2)
+            payments[b["label"]] = round(payments[b["label"]] + pay, 2)
             total_paid += pay
             if b["balance"] <= 0.005:
                 b["balance"] = 0.0
-                if b["name"] not in payoff_order:
-                    payoff_order.append(b["name"])
-                    paid_off_this.append(b["name"])
+                if b["label"] not in payoff_order:
+                    payoff_order.append(b["label"])
+                    payoff_month[b["label"]] = month_i
+                    paid_off_this.append(b["label"])
 
-        # Extra pool = budget - what we already paid in mins this month
+        # Extra pool = unused budget this month. When a debt is gone, its
+        # minimum is no longer paid as a min, so that cash rolls forward.
         already = sum(payments.values())
         extra_pool = max(monthly_budget - already, 0.0)
-
-        # Also free up mins from paid-off debts (avalanche/snowball snowballing)
-        # monthly_budget already includes original total mins; already paid may be less
-        # if some paid off — extra_pool handles residual.
 
         while extra_pool > 0.009:
             targets = [b for b in working if b["balance"] > 0.005]
             if not targets:
                 break
-            target = _pick_target(targets, strategy)
+            target = _pick_target(targets, strategy, threshold)
             pay = min(extra_pool, target["balance"])
             target["balance"] = round(target["balance"] - pay, 2)
-            payments[target["name"]] = round(payments[target["name"]] + pay, 2)
+            payments[target["label"]] = round(payments[target["label"]] + pay, 2)
             total_paid += pay
             extra_pool = round(extra_pool - pay, 2)
             if target["balance"] <= 0.005:
                 target["balance"] = 0.0
-                if target["name"] not in payoff_order:
-                    payoff_order.append(target["name"])
-                    paid_off_this.append(target["name"])
+                if target["label"] not in payoff_order:
+                    payoff_order.append(target["label"])
+                    payoff_month[target["label"]] = month_i
+                    paid_off_this.append(target["label"])
 
+        paid_this_month = round(sum(payments.values()), 2)
         label_date = _add_months(start, month_i - 1)
         steps.append(
             {
@@ -189,58 +294,208 @@ def simulate_debt_paydown(
                 "date_label": label_date.strftime("%b %Y"),
                 "payments": {k: round(v, 2) for k, v in payments.items() if v > 0},
                 "balances": {
-                    b["name"]: round(b["balance"], 2) for b in working if b["balance"] > 0
+                    b["label"]: round(b["balance"], 2) for b in working if b["balance"] > 0
                 },
-                "total_paid": round(sum(payments.values()), 2),
+                "total_paid": paid_this_month,
                 "total_interest": round(total_interest, 2),
                 "paid_off": paid_off_this,
             }
         )
 
-        if all(b["balance"] <= 0.005 for b in working):
+        remaining_now = [b for b in working if b["balance"] > 0.005]
+        if not remaining_now:
             break
-    else:
-        # hit max_months
-        pass
 
+        # No cash went out and balances did not fall — the plan cannot progress.
+        progressed = any(
+            b["balance"] + 0.001 < starting_balances.get(b["label"], b["balance"])
+            for b in remaining_now
+        )
+        if paid_this_month <= 0.009 and not progressed:
+            stalled = True
+            warning = (
+                "No payment is going out. Add a minimum payment or extra monthly "
+                "amount so these balances can come down."
+            )
+            break
+
+        # Interest is outrunning payments: keep going until max_months, then flag.
+        if month_i == max_months:
+            stalled = True
+            warning = (
+                "These payments never clear the debt within 50 years. "
+                "Raise minimums or add extra each month."
+            )
+    else:
+        if any(b["balance"] > 0.005 for b in working):
+            stalled = True
+            warning = (
+                "These payments never clear the debt within 50 years. "
+                "Raise minimums or add extra each month."
+            )
+
+    remaining_balance = round(sum(max(b["balance"], 0.0) for b in working), 2)
+    paid_off = remaining_balance <= 0.005
     months = len(steps)
-    free_date = _add_months(start, max(months - 1, 0)) if months else start
+    if paid_off and months:
+        free_date = _add_months(start, max(months - 1, 0))
+        debt_free_label = free_date.strftime("%b %Y")
+    elif not books:
+        debt_free_label = "No debts"
+    else:
+        debt_free_label = "Not paid off"
+
+    sequence = _payoff_sequence(
+        books, extra_rank, payoff_month, start, paid_off, strategy=strategy
+    )
+    first_paid = payoff_order[0] if payoff_order else ""
+    first_extra = ""
+    ranked = sorted(extra_rank.items(), key=lambda kv: kv[1])
+    if ranked:
+        first_extra = ranked[0][0]
+
+    if any(b["min_payment"] <= 0 for b in books) and extra_monthly <= 0 and not warning:
+        warning = (
+            "One or more debts have a $0 minimum. Without extra, those balances "
+            "only fall if a minimum is set."
+        )
 
     return {
         "strategy": strategy,
         "strategy_label": _label(strategy),
-        "strategy_blurb": _blurb(strategy),
+        "strategy_blurb": _blurb(strategy, threshold),
         "extra_monthly": round(extra_monthly, 2),
         "total_min_payments": round(total_min, 2),
         "monthly_budget": round(monthly_budget, 2),
-        "months": months,
+        "months": months if paid_off else months,
         "total_interest": round(total_interest, 2),
         "total_paid": round(total_paid, 2),
-        "debt_free_label": free_date.strftime("%b %Y") if months else "—",
+        "debt_free_label": debt_free_label,
         "payoff_order": payoff_order,
+        "payoff_sequence": sequence,
+        "first_paid_off": first_paid,
+        "first_extra_target": first_extra,
+        "paid_off": paid_off,
+        "stalled": stalled or not paid_off,
+        "remaining_balance": remaining_balance if not paid_off else 0.0,
+        "warning": warning,
+        "quick_win_threshold": threshold,
         "steps": steps[:120],  # cap payload; summary stats still full
     }
 
 
-def _pick_target(active: list[dict], strategy: str) -> dict:
+def _assign_labels(books: list[dict[str, Any]]) -> None:
+    counts: dict[str, int] = {}
+    for b in books:
+        counts[b["name"]] = counts.get(b["name"], 0) + 1
+    for b in books:
+        if counts[b["name"]] > 1 and b.get("id") is not None:
+            b["label"] = f"{b['name']} (#{b['id']})"
+        else:
+            b["label"] = b["name"]
+
+
+def _pick_target(
+    active: list[dict],
+    strategy: str,
+    threshold: float = QUICK_WIN_THRESHOLD,
+) -> dict:
     if strategy == "snowball":
-        return sorted(active, key=lambda b: (b["balance"], -b["apr"], b["name"]))[0]
-    # Payday loans first (short due), then highest APR.
+        return sorted(active, key=lambda b: (b["balance"], -b["apr"], b["label"]))[0]
+    payday = [b for b in active if b.get("kind") == "payday"]
+    pool = payday or active
+    if strategy == "hybrid" and not payday:
+        small = [b for b in active if b["balance"] <= threshold + 0.005]
+        if small:
+            return sorted(small, key=lambda b: (b["balance"], -b["apr"], b["label"]))[0]
+        pool = active
+    # Avalanche, hybrid after small balances, and minimums leftover: payday first, then APR.
     return sorted(
-        active,
-        key=lambda b: (0 if b.get("kind") == "payday" else 1, -b["apr"], b["balance"], b["name"]),
+        pool,
+        key=lambda b: (0 if b.get("kind") == "payday" else 1, -b["apr"], b["balance"], b["label"]),
     )[0]
 
 
+def _extra_target_ranks(
+    books: list[dict[str, Any]],
+    strategy: str,
+    threshold: float,
+) -> dict[str, int]:
+    """Static extra-payment order from starting balances (for the sequence table)."""
+    remaining = deepcopy(books)
+    ranks: dict[str, int] = {}
+    rank = 1
+    while remaining:
+        target = _pick_target(remaining, strategy, threshold)
+        ranks[target["label"]] = rank
+        remaining = [b for b in remaining if b["label"] != target["label"]]
+        rank += 1
+    return ranks
+
+
+def _payoff_sequence(
+    books: list[dict[str, Any]],
+    extra_rank: dict[str, int],
+    payoff_month: dict[str, int],
+    start: date,
+    plan_paid_off: bool,
+    strategy: str = "avalanche",
+) -> list[dict[str, Any]]:
+    rows = []
+    for b in books:
+        month = payoff_month.get(b["label"])
+        if month:
+            label = _add_months(start, month - 1).strftime("%b %Y")
+        elif plan_paid_off:
+            label = "—"
+        else:
+            label = "Not paid off"
+        rows.append(
+            {
+                "name": b["label"],
+                "apr": round(b["apr"], 2),
+                "balance": round(b["starting_balance"], 2),
+                "min_payment": round(b["min_payment"], 2),
+                "extra_rank": extra_rank.get(b["label"], 0),
+                "payoff_month": month,
+                "payoff_label": label,
+            }
+        )
+    if strategy == "minimums":
+        rows.sort(key=lambda r: (r["payoff_month"] or 10**9, r["name"]))
+        for i, row in enumerate(rows, start=1):
+            row["extra_rank"] = i
+    else:
+        rows.sort(key=lambda r: (r["extra_rank"] or 999, r["name"]))
+    return rows
+
+
 def _label(strategy: str) -> str:
-    return "Avalanche (highest interest first)" if strategy == "avalanche" else "Snowball (smallest balance first)"
+    return {
+        "avalanche": "Avalanche (highest interest first)",
+        "snowball": "Snowball (smallest balance first)",
+        "hybrid": "Quick-Win Avalanche (small balances, then highest APR)",
+        "minimums": "Minimums only",
+    }.get(strategy, "Avalanche (highest interest first)")
 
 
-def _blurb(strategy: str) -> str:
+def _blurb(strategy: str, threshold: float = QUICK_WIN_THRESHOLD) -> str:
     if strategy == "snowball":
         return (
             "Pay minimums on everything, throw all extra at the smallest balance. "
             "Quick wins can feel motivating — may cost more interest than avalanche."
+        )
+    if strategy == "hybrid":
+        cap = f"${threshold:,.0f}"
+        return (
+            f"Clear balances of {cap} or less first (smallest first) so those bills "
+            "disappear and their minimums roll forward. Then switch to avalanche "
+            "(highest APR first) to cut total interest."
+        )
+    if strategy == "minimums":
+        return (
+            "Pay only the stated minimums. When a debt is gone, its freed minimum "
+            "rolls to the highest remaining APR."
         )
     return (
         "Pay minimums on everything, throw all extra at the highest APR. "
@@ -248,31 +503,83 @@ def _blurb(strategy: str) -> str:
     )
 
 
-def compare_strategies(
-    debts: list[dict[str, Any]], extra_monthly: float = 0.0
-) -> dict[str, Any]:
-    av = simulate_debt_paydown(debts, "avalanche", extra_monthly)
-    sn = simulate_debt_paydown(debts, "snowball", extra_monthly)
-    interest_saved = round(sn["total_interest"] - av["total_interest"], 2)
-    months_diff = sn["months"] - av["months"]
+def _compare_row(plan: dict[str, Any], mins_interest: float, mins_paid_off: bool) -> dict[str, Any]:
+    saved = None
+    if plan.get("paid_off") and mins_paid_off:
+        saved = round(mins_interest - float(plan.get("total_interest") or 0), 2)
+    elif plan.get("paid_off") and not mins_paid_off:
+        saved = None
     return {
-        "avalanche": {
-            "months": av["months"],
-            "total_interest": av["total_interest"],
-            "debt_free_label": av["debt_free_label"],
-        },
-        "snowball": {
-            "months": sn["months"],
-            "total_interest": sn["total_interest"],
-            "debt_free_label": sn["debt_free_label"],
-        },
+        "months": plan["months"] if plan.get("paid_off") else None,
+        "total_interest": plan["total_interest"],
+        "debt_free_label": plan["debt_free_label"],
+        "paid_off": bool(plan.get("paid_off")),
+        "first_paid_off": plan.get("first_paid_off") or "",
+        "first_extra_target": plan.get("first_extra_target") or "",
+        "interest_saved_vs_minimums": saved,
+        "remaining_balance": plan.get("remaining_balance") or 0.0,
+        "strategy_label": plan.get("strategy_label") or "",
+    }
+
+
+def compare_strategies(
+    debts: list[dict[str, Any]],
+    extra_monthly: float = 0.0,
+    quick_win_threshold: float = QUICK_WIN_THRESHOLD,
+) -> dict[str, Any]:
+    mins = simulate_debt_paydown(
+        debts, "minimums", 0.0, quick_win_threshold=quick_win_threshold
+    )
+    av = simulate_debt_paydown(
+        debts, "avalanche", extra_monthly, quick_win_threshold=quick_win_threshold
+    )
+    sn = simulate_debt_paydown(
+        debts, "snowball", extra_monthly, quick_win_threshold=quick_win_threshold
+    )
+    hy = simulate_debt_paydown(
+        debts, "hybrid", extra_monthly, quick_win_threshold=quick_win_threshold
+    )
+    mins_interest = float(mins["total_interest"] or 0)
+    mins_paid = bool(mins.get("paid_off"))
+    interest_saved = round(sn["total_interest"] - av["total_interest"], 2)
+    months_diff = (sn["months"] or 0) - (av["months"] or 0)
+
+    cheapest = min(
+        (av, sn, hy),
+        key=lambda p: (
+            0 if p.get("paid_off") else 1,
+            float(p.get("total_interest") or 0),
+            int(p.get("months") or 10**9),
+        ),
+    )
+    if not mins_paid and cheapest.get("paid_off"):
+        recommendation = (
+            "Minimums alone never clear these debts. Adding extra is what gets you debt-free."
+        )
+    elif cheapest is hy and hy.get("paid_off"):
+        recommendation = (
+            "Quick-Win Avalanche is competitive here: small balances go first, then highest APR."
+        )
+    elif interest_saved > 0:
+        recommendation = "Avalanche usually saves more on interest."
+    else:
+        recommendation = "These plans look similar on interest — pick the one you will stick with."
+
+    rows = {
+        "minimums": _compare_row(mins, mins_interest, mins_paid),
+        "avalanche": _compare_row(av, mins_interest, mins_paid),
+        "snowball": _compare_row(sn, mins_interest, mins_paid),
+        "hybrid": _compare_row(hy, mins_interest, mins_paid),
+    }
+    return {
+        "minimums": rows["minimums"],
+        "avalanche": rows["avalanche"],
+        "snowball": rows["snowball"],
+        "hybrid": rows["hybrid"],
         "interest_saved_with_avalanche": interest_saved,
         "months_diff": months_diff,
-        "recommendation": (
-            "Avalanche usually saves more on interest."
-            if interest_saved > 0
-            else "Both look similar on interest — pick the one she’ll stick with."
-        ),
+        "recommendation": recommendation,
+        "quick_win_threshold": max(float(quick_win_threshold or QUICK_WIN_THRESHOLD), 0.0),
     }
 
 

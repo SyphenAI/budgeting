@@ -428,8 +428,9 @@ class CardApplyBatchRequest(BaseModel):
 
 
 class DebtPlanRequest(BaseModel):
-    strategy: Literal["avalanche", "snowball"] = "avalanche"
+    strategy: Literal["avalanche", "snowball", "hybrid", "minimums"] = "avalanche"
     extra_monthly: float = Field(default=0, ge=0)
+    quick_win_threshold: float = Field(default=500, ge=0)
 
 
 class DebtPlanStep(BaseModel):
@@ -440,6 +441,16 @@ class DebtPlanStep(BaseModel):
     total_paid: float
     total_interest: float
     paid_off: list[str] = []
+
+
+class DebtPayoffItem(BaseModel):
+    name: str
+    apr: float
+    balance: float
+    min_payment: float
+    extra_rank: int = 0
+    payoff_month: Optional[int] = None
+    payoff_label: str = "—"
 
 
 class DebtPlanSummary(BaseModel):
@@ -454,9 +465,18 @@ class DebtPlanSummary(BaseModel):
     total_paid: float
     debt_free_label: str
     payoff_order: list[str]
+    payoff_sequence: list[DebtPayoffItem] = []
+    first_paid_off: str = ""
+    first_extra_target: str = ""
+    paid_off: bool = True
+    stalled: bool = False
+    remaining_balance: float = 0.0
+    warning: str = ""
+    quick_win_threshold: float = 500
     steps: list[DebtPlanStep]
-    # Compare both strategies at a glance
+    # Compare strategies at a glance
     compare: Optional[dict] = None
+    monthly_surplus: Optional[dict] = None
     # Soft tips from age/state profile (not tax or legal advice)
     planning_notes: list[str] = []
 

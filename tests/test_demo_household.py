@@ -39,6 +39,11 @@ def test_sample_load_requires_confirm_and_owner_or_partner(client):
     assert items.status_code == 200
     assert len(items.json()) >= 5
 
+    debts = client.get("/api/debts")
+    assert debts.status_code == 200
+    names = {row["name"] for row in debts.json()}
+    assert {"Everyday card", "Rewards card", "Promo card"} <= names
+
     again = client.post(
         "/api/demo/load",
         headers=auth_header(),

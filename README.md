@@ -214,7 +214,7 @@ Your budget lives in the **`data`** folder. Stopping the app does **not** delete
 | **Cards** | Credit card PDFs, APR, auto-pay, repeating card charges |
 | **Subscriptions** | Streaming / Apple-style repeats |
 | **Goals** | Savings targets |
-| **Debt plan** | Avalanche vs snowball using your cards |
+| **Debt plan** | Compare minimums, avalanche, snowball, and Quick-Win Avalanche |
 | **Investments** | “What is this account worth?” |
 | **Import** | Checking CSV or Chase checking PDF |
 | **Household** | People, password, rescue code, backups, **Update now** |

@@ -38,6 +38,7 @@ from .planning import (
     compare_strategies,
     demographic_planning_notes,
     goal_metrics,
+    household_monthly_surplus,
     simulate_debt_paydown,
 )
 from .schemas import (
@@ -2683,12 +2684,8 @@ def recurring_to_calendar(
     }
 
 
-@app.get("/api/debts/plans")
-def list_debt_plan_presets(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """A few ready-made payoff scenarios using current card balances."""
-    hh = get_household(db)
-    rows = db.query(Debt).filter(Debt.household_id == hh.id).all()
-    payload = [
+def _debt_plan_payload(rows: list[Debt]) -> list[dict]:
+    return [
         {
             "id": r.id,
             "name": r.name,
@@ -2700,12 +2697,58 @@ def list_debt_plan_presets(user: User = Depends(current_user), db: Session = Dep
         for r in rows
         if float(r.balance or 0) > 0.005
     ]
+
+
+def _this_month_income(db: Session, household_id: int) -> float:
+    today = date.today()
+    start = date(today.year, today.month, 1)
+    end = date(today.year, today.month, monthrange(today.year, today.month)[1])
+    items = (
+        db.query(BudgetItem)
+        .filter(
+            BudgetItem.household_id == household_id,
+            BudgetItem.due_date >= start,
+            BudgetItem.due_date <= end,
+            BudgetItem.is_income.is_(True),
+        )
+        .all()
+    )
+    return round(sum(float(i.amount or 0) for i in items), 2)
+
+
+def _household_debt_surplus(db: Session, hh: Household, debts: list[Debt]) -> dict:
+    bills = (
+        db.query(RecurringBill)
+        .filter(RecurringBill.household_id == hh.id)
+        .all()
+    )
+    mins = sum(
+        float(d.min_payment or 0)
+        for d in debts
+        if float(d.balance or 0) > 0.005
+    )
+    return household_monthly_surplus(
+        pay_frequency=getattr(hh, "pay_frequency", "") or "",
+        pay_amount=float(getattr(hh, "pay_amount", 0) or 0),
+        recurring_bills=bills,
+        debt_minimums=mins,
+        fallback_month_income=_this_month_income(db, hh.id),
+    )
+
+
+@app.get("/api/debts/plans")
+def list_debt_plan_presets(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """A few ready-made payoff scenarios using current card balances."""
+    hh = get_household(db)
+    rows = db.query(Debt).filter(Debt.household_id == hh.id).all()
+    payload = _debt_plan_payload(rows)
+    surplus = _household_debt_surplus(db, hh, rows)
     presets = [
         {
             "id": "mins",
             "title": "Minimums only",
             "blurb": "Pay only what you already send each month. Slowest; no extra.",
-            "strategy": "avalanche",
+            "strategy": "minimums",
             "extra_monthly": 0,
         },
         {
@@ -2730,11 +2773,18 @@ def list_debt_plan_presets(user: User = Depends(current_user), db: Session = Dep
             "extra_monthly": 250,
         },
         {
-            "id": "av500",
-            "title": "Avalanche + $500",
-            "blurb": "For when income is back. Hits high-APR cards hard.",
-            "strategy": "avalanche",
-            "extra_monthly": 500,
+            "id": "hy100",
+            "title": "Quick-Win + $100",
+            "blurb": "Clear balances of $500 or less first, then highest APR.",
+            "strategy": "hybrid",
+            "extra_monthly": 100,
+        },
+        {
+            "id": "hy250",
+            "title": "Quick-Win + $250",
+            "blurb": "Same hybrid order, with more extra each month.",
+            "strategy": "hybrid",
+            "extra_monthly": 250,
         },
         {
             "id": "sn100",
@@ -2763,10 +2813,17 @@ def list_debt_plan_presets(user: User = Depends(current_user), db: Session = Dep
                 "debt_free_label": plan.get("debt_free_label") or "—",
                 "total_interest": plan.get("total_interest") or 0,
                 "monthly_budget": plan.get("monthly_budget") or 0,
+                "paid_off": bool(plan.get("paid_off")),
+                "first_paid_off": plan.get("first_paid_off") or "",
                 "payoff_order": (plan.get("payoff_order") or [])[:4],
             }
         )
-    return {"plans": out, "card_count": len(payload)}
+    return {
+        "plans": out,
+        "card_count": len(payload),
+        "monthly_surplus": surplus,
+        "quick_win_threshold": 500,
+    }
 
 
 @app.post("/api/debts/plan", response_model=DebtPlanSummary)
@@ -2777,26 +2834,24 @@ def debt_plan(
 ):
     hh = get_household(db)
     rows = db.query(Debt).filter(Debt.household_id == hh.id).all()
-    payload = [
-        {
-            "id": r.id,
-            "name": r.name,
-            "balance": r.balance,
-            "apr": r.apr,
-            "min_payment": r.min_payment,
-            "kind": getattr(r, "kind", None) or "card",
-        }
-        for r in rows
-    ]
+    payload = _debt_plan_payload(rows)
     plan = simulate_debt_paydown(
-        payload, strategy=body.strategy, extra_monthly=body.extra_monthly
+        payload,
+        strategy=body.strategy,
+        extra_monthly=body.extra_monthly,
+        quick_win_threshold=body.quick_win_threshold,
     )
-    plan["compare"] = compare_strategies(payload, body.extra_monthly)
+    plan["compare"] = compare_strategies(
+        payload,
+        body.extra_monthly,
+        quick_win_threshold=body.quick_win_threshold,
+    )
+    plan["monthly_surplus"] = _household_debt_surplus(db, hh, rows)
     plan["planning_notes"] = demographic_planning_notes(
         primary_age=getattr(hh, "primary_age", None),
         partner_age=getattr(hh, "partner_age", None),
         state=getattr(hh, "state", None),
-        plan_months=plan.get("months"),
+        plan_months=plan.get("months") if plan.get("paid_off") else None,
     )
     return DebtPlanSummary(**plan)
 
