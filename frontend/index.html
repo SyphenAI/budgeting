@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.14.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.14.0" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.14.0" defer></script>
-  <script src="/static/js/app.js?v=1.14.0" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.15.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.15.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.15.0" defer></script>
+  <script src="/static/js/app.js?v=1.15.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -1320,9 +1320,9 @@
             <div>
               <span class="section-label">Paydown</span>
               <h1>Debt plan
-                <button type="button" class="help-icon" data-help="List credit cards and loans, then calculate a payoff plan. Pure math — not AI. Choose avalanche (highest interest first) or snowball (smallest balance first).">?</button>
+                <button type="button" class="help-icon" data-help="List credit cards and loans, then calculate a payoff plan. Pure math — not AI. Compare minimums, avalanche (highest interest first), snowball (smallest balance first), and Quick-Win Avalanche (small balances first, then highest APR).">?</button>
               </h1>
-              <div class="sub">Rule-based plan — no AI. Avalanche saves interest; snowball gives quick wins.</div>
+              <div class="sub">Rule-based plan — no AI. Compare four payoff orders at the same extra payment.</div>
             </div>
           </div>
 
@@ -1380,26 +1380,38 @@
 
           <div class="form-panel" style="max-width:960px">
             <h2>Build paydown plan
-              <button type="button" class="help-icon" data-help="Each month the plan: (1) adds interest, (2) pays all minimums, (3) puts your extra dollars on one debt. When that debt is gone, the extra rolls to the next.">?</button>
+              <button type="button" class="help-icon" data-help="Each month the plan: (1) adds interest, (2) pays all minimums, (3) puts leftover cash on one debt. When a debt is gone, its minimum and your extra roll to the next target.">?</button>
             </h2>
-            <p class="lead">Every month: pay all minimums, put extra toward one debt (strategy below).</p>
+            <p class="lead">Every month: pay all minimums, put extra toward one debt (strategy below). When a debt hits $0, its minimum rolls into the extra pool.</p>
             <div id="debt-profile-hint" class="alert alert-warning" style="display:none;margin-bottom:1rem"></div>
             <div class="form-row">
               <div class="form-group">
                 <label for="plan-strategy">Strategy
-                  <button type="button" class="help-icon" data-help="Avalanche: attack the highest APR first — usually least interest overall. Snowball: pay off the smallest balance first — quicker wins, can feel more motivating.">?</button>
+                  <button type="button" class="help-icon" data-help="Avalanche: highest APR first — usually least interest. Snowball: smallest balance first. Quick-Win Avalanche: clear balances of $500 or less first, then switch to highest APR. Minimums only: no extra.">?</button>
                 </label>
                 <select id="plan-strategy">
                   <option value="avalanche">Avalanche — highest interest first (usually cheapest)</option>
+                  <option value="hybrid">Quick-Win Avalanche — small balances first, then highest APR</option>
                   <option value="snowball">Snowball — smallest balance first (quick wins)</option>
+                  <option value="minimums">Minimums only — no extra payment</option>
                 </select>
+                <div class="form-hint" id="plan-strategy-hint">Highest APR first. Usually the least interest.</div>
               </div>
               <div class="form-group">
                 <label for="plan-extra">Extra monthly payment ($)
-                  <button type="button" class="help-icon" data-help="Extra dollars beyond all minimums combined that you can put toward debt each month. More extra = debt free sooner.">?</button>
+                  <button type="button" class="help-icon" data-help="Extra dollars beyond all minimums combined that you can put toward debt each month. More extra = debt free sooner. Use monthly surplus fills this from income minus recurring bills.">?</button>
                 </label>
                 <input id="plan-extra" class="input-money" type="number" min="0" step="0.01" value="100" />
-                <div class="form-hint">On top of all minimums combined</div>
+                <input id="plan-extra-slider" class="plan-extra-slider" type="range" min="0" max="1000" step="10" value="100" />
+                <div class="plan-extra-picks" id="plan-extra-picks">
+                  <button type="button" class="btn btn-outline btn-sm" data-extra-pick="0">$0</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-extra-pick="50">$50</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-extra-pick="100">$100</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-extra-pick="250">$250</button>
+                  <button type="button" class="btn btn-outline btn-sm" data-extra-pick="500">$500</button>
+                  <button type="button" class="btn btn-outline btn-sm" id="btn-use-surplus" hidden>Use monthly surplus</button>
+                </div>
+                <div class="form-hint" id="plan-extra-hint">On top of all minimums combined</div>
               </div>
             </div>
             <button class="btn btn-primary" type="button" id="btn-run-plan">Calculate plan</button>

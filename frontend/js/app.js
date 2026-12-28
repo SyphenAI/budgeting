@@ -33,6 +33,7 @@
     homeSpendGroup: false,
     spendSort: "amount",
     spendGroup: false,
+    debtSurplus: null,
   };
 
   const $ = (sel, el = document) => el.querySelector(sel);
@@ -3795,6 +3796,8 @@
       return;
     }
     const plans = data.plans || [];
+    state.debtSurplus = data.monthly_surplus || null;
+    syncDebtSurplusUi();
     if (!plans.length) {
       el.innerHTML = "";
       return;
@@ -3805,12 +3808,13 @@
         ${plans
           .map((p) => {
             const order = (p.payoff_order || []).map(escapeHtml).join(" → ") || "—";
+            const monthsLabel = p.paid_off === false ? "Not paid off" : `${p.months} mo`;
             return `<button type="button" class="plan-preset" data-plan-id="${escapeAttr(p.id)}" data-strategy="${escapeAttr(p.strategy)}" data-extra="${p.extra_monthly}">
               <div class="section-label">${escapeHtml(p.title)}</div>
               <div class="plan-preset-free">${escapeHtml(p.debt_free_label)}</div>
-              <div class="text-secondary" style="font-size:0.82rem;margin-top:0.35rem">${p.months} mo · interest ${money(p.total_interest)}</div>
+              <div class="text-secondary" style="font-size:0.82rem;margin-top:0.35rem">${monthsLabel} · interest ${money(p.total_interest)}</div>
               <p class="form-hint" style="margin:0.45rem 0 0">${escapeHtml(p.blurb)}</p>
-              <div class="text-muted" style="font-size:0.75rem;margin-top:0.4rem">First: ${order}</div>
+              <div class="text-muted" style="font-size:0.75rem;margin-top:0.4rem">First paid off: ${escapeHtml(p.first_paid_off || order)}</div>
             </button>`;
           })
           .join("")}
@@ -3818,10 +3822,76 @@
     el.querySelectorAll("[data-plan-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if ($("#plan-strategy")) $("#plan-strategy").value = btn.dataset.strategy;
-        if ($("#plan-extra")) $("#plan-extra").value = btn.dataset.extra;
+        setDebtExtra(btn.dataset.extra);
         runDebtPlan();
       });
     });
+  }
+
+  function setDebtExtra(value) {
+    const extra = Math.max(parseFloat(value) || 0, 0);
+    const input = $("#plan-extra");
+    const slider = $("#plan-extra-slider");
+    if (input) input.value = extra.toFixed(2).replace(/\.00$/, "");
+    if (slider) {
+      const max = Math.max(parseFloat(slider.max) || 1000, extra, 1000);
+      slider.max = String(Math.ceil(max / 10) * 10);
+      slider.value = String(Math.min(extra, parseFloat(slider.max)));
+    }
+  }
+
+  function syncDebtSurplusUi() {
+    const surplus = state.debtSurplus || {};
+    const btn = $("#btn-use-surplus");
+    const hint = $("#plan-extra-hint");
+    const slider = $("#plan-extra-slider");
+    const leftover = Number(surplus.extra_available);
+    const rawSurplus = Number(surplus.monthly_surplus);
+    const usable = surplus.available && Number.isFinite(leftover) ? leftover : rawSurplus;
+    if (btn) {
+      if (surplus.available && usable > 0) {
+        btn.hidden = false;
+        btn.textContent = `Use monthly surplus (${money(usable)})`;
+        btn.dataset.extraPick = String(Math.round(usable * 100) / 100);
+      } else {
+        btn.hidden = true;
+      }
+    }
+    if (hint) {
+      if (surplus.available) {
+        hint.textContent =
+          `On top of all minimums. Income ${money(surplus.monthly_income)} − recurring bills ${money(surplus.monthly_recurring_bills)}` +
+          (surplus.monthly_debt_minimums
+            ? ` − debt mins ${money(surplus.monthly_debt_minimums)} = ${money(surplus.extra_available)} left for extra.`
+            : ` = ${money(surplus.monthly_surplus)} surplus.`);
+      } else {
+        hint.textContent = "On top of all minimums combined";
+      }
+    }
+    if (slider && usable > 0) {
+      slider.max = String(Math.max(1000, Math.ceil(usable / 10) * 10));
+    }
+  }
+
+  function compareCard(key, label, row, selected) {
+    const paid = row && row.paid_off !== false && row.months != null;
+    const saved = row && row.interest_saved_vs_minimums;
+    const savedText =
+      saved == null
+        ? "—"
+        : saved > 0
+          ? money(saved)
+          : saved < 0
+            ? `−${money(Math.abs(saved))}`
+            : money(0);
+    return `<div class="card ${selected ? "card-featured" : ""}" data-compare-strategy="${escapeAttr(key)}">
+      <div class="section-label">${escapeHtml(label)}</div>
+      <div class="text-primary" style="font-weight:700">${escapeHtml((row && row.debt_free_label) || "—")}</div>
+      <div class="text-secondary" style="font-size:0.85rem;margin-top:0.35rem">${paid ? `${row.months} mo to debt-free` : "Not paid off"}</div>
+      <div class="text-secondary" style="font-size:0.85rem;margin-top:0.2rem">Interest ${money((row && row.total_interest) || 0)}</div>
+      <div class="text-secondary" style="font-size:0.85rem;margin-top:0.2rem">Saved vs mins ${savedText}</div>
+      <div class="text-muted" style="font-size:0.75rem;margin-top:0.35rem">First paid off: ${escapeHtml((row && row.first_paid_off) || "—")}</div>
+    </div>`;
   }
 
   async function runDebtPlan() {
@@ -3829,21 +3899,25 @@
     const box = $("#plan-results");
     msg.textContent = "Calculating…";
     try {
+      const strategy = $("#plan-strategy").value;
+      const extraMonthly = strategy === "minimums" ? 0 : parseFloat($("#plan-extra").value) || 0;
       const plan = await api("/api/debts/plan", {
         method: "POST",
         json: {
-          strategy: $("#plan-strategy").value,
-          extra_monthly: parseFloat($("#plan-extra").value) || 0,
+          strategy,
+          extra_monthly: extraMonthly,
         },
       });
+      if (plan.monthly_surplus) {
+        state.debtSurplus = plan.monthly_surplus;
+        syncDebtSurplusUi();
+      }
       msg.textContent = "";
-      if (!plan.months && !(plan.payoff_order || []).length) {
+      if (!plan.months && !(plan.payoff_order || []).length && !(plan.payoff_sequence || []).length) {
         box.innerHTML = `<div class="empty"><h3>Nothing to plan</h3><p>Add at least one debt with a balance.</p></div>`;
         return;
       }
       const cmp = plan.compare || {};
-      const av = cmp.avalanche || {};
-      const sn = cmp.snowball || {};
       const notes = (plan.planning_notes || [])
         .map((n) => `<li>${escapeHtml(n)}</li>`)
         .join("");
@@ -3853,32 +3927,47 @@
             <ul class="planning-notes" style="margin:0;padding-left:1.15rem;color:var(--text-secondary);font-size:0.88rem;line-height:1.45">${notes}</ul>
           </div>`
         : "";
+      const warningBlock = plan.warning
+        ? `<div class="alert alert-warning" style="margin-bottom:1rem">${escapeHtml(plan.warning)}</div>`
+        : "";
+      const sequenceRows = (plan.payoff_sequence || [])
+        .map(
+          (row) => `<tr>
+            <td data-label="#">${row.extra_rank || "—"}</td>
+            <td data-label="Debt">${escapeHtml(row.name)}</td>
+            <td class="num" data-label="APR">${Number(row.apr || 0).toFixed(2)}%</td>
+            <td class="num" data-label="Balance">${money(row.balance)}</td>
+            <td data-label="Paid off">${escapeHtml(row.payoff_label || "—")}</td>
+          </tr>`
+        )
+        .join("");
       box.innerHTML = `
-        <div class="alert alert-brand" style="margin-bottom:1rem">${escapeHtml(plan.strategy_blurb)}</div>
+        <div class="card" style="margin-bottom:1rem;padding:0.9rem 1rem">${escapeHtml(plan.strategy_blurb)}</div>
+        ${warningBlock}
         ${notesBlock}
         <div class="plan-summary">
-          <div class="stat"><div class="stat-label">Debt free</div><div class="stat-value" style="font-size:1.25rem;color:var(--brand-light)">${escapeHtml(plan.debt_free_label)}</div><div class="stat-hint">${plan.months} months</div></div>
+          <div class="stat"><div class="stat-label">Debt free</div><div class="stat-value" style="font-size:1.25rem;color:var(--brand-light)">${escapeHtml(plan.debt_free_label)}</div><div class="stat-hint">${plan.paid_off === false ? "Needs a higher payment" : `${plan.months} months`}</div></div>
           <div class="stat"><div class="stat-label">Total interest</div><div class="stat-value negative" style="font-size:1.25rem">${money(plan.total_interest)}</div></div>
           <div class="stat"><div class="stat-label">Monthly budget</div><div class="stat-value" style="font-size:1.25rem">${money(plan.monthly_budget)}</div><div class="stat-hint">Mins ${money(plan.total_min_payments)} + extra ${money(plan.extra_monthly)}</div></div>
           <div class="stat"><div class="stat-label">Total paid</div><div class="stat-value" style="font-size:1.25rem">${money(plan.total_paid)}</div></div>
         </div>
-        <h3 style="margin-bottom:0.5rem">Payoff order</h3>
-        <div class="plan-order">${(plan.payoff_order || []).map((n, i) => `<span>${i + 1}. ${escapeHtml(n)}</span>`).join("") || "—"}</div>
+        <h3 style="margin-bottom:0.5rem">Payoff sequence</h3>
+        <p class="form-hint" style="margin-bottom:0.5rem">${plan.strategy === "minimums" ? "Debts in the order they are projected to hit $0. APR and starting balance are shown with the payoff month." : "Order extra payments go out. APR and starting balance are shown with the projected payoff month."}</p>
+        <div class="table-wrap" style="margin-bottom:1rem">
+          <table class="data" id="plan-sequence-table">
+            <thead><tr><th>#</th><th>Debt</th><th class="num">APR</th><th class="num">Balance</th><th>Paid off</th></tr></thead>
+            <tbody>${sequenceRows || `<tr><td colspan="5" class="text-muted">—</td></tr>`}</tbody>
+          </table>
+        </div>
         <h3 style="margin:1rem 0 0.5rem">Compare strategies (same extra payment)</h3>
         <div class="plan-compare">
-          <div class="card ${plan.strategy === "avalanche" ? "card-featured" : ""}">
-            <div class="section-label">Avalanche</div>
-            <div class="text-primary" style="font-weight:700">${escapeHtml(av.debt_free_label || "—")}</div>
-            <div class="text-secondary" style="font-size:0.85rem;margin-top:0.35rem">${av.months || 0} mo · interest ${money(av.total_interest || 0)}</div>
-          </div>
-          <div class="card ${plan.strategy === "snowball" ? "card-featured" : ""}">
-            <div class="section-label">Snowball</div>
-            <div class="text-primary" style="font-weight:700">${escapeHtml(sn.debt_free_label || "—")}</div>
-            <div class="text-secondary" style="font-size:0.85rem;margin-top:0.35rem">${sn.months || 0} mo · interest ${money(sn.total_interest || 0)}</div>
-          </div>
+          ${compareCard("minimums", "Minimums only", cmp.minimums || {}, plan.strategy === "minimums")}
+          ${compareCard("avalanche", "Avalanche", cmp.avalanche || {}, plan.strategy === "avalanche")}
+          ${compareCard("snowball", "Snowball", cmp.snowball || {}, plan.strategy === "snowball")}
+          ${compareCard("hybrid", "Quick-Win Avalanche", cmp.hybrid || {}, plan.strategy === "hybrid")}
         </div>
         <p class="text-secondary" style="font-size:0.875rem;margin-bottom:0.75rem">${escapeHtml(cmp.recommendation || "")}
-          ${cmp.interest_saved_with_avalanche > 0 ? ` Avalanche saves about <strong class="text-primary">${money(cmp.interest_saved_with_avalanche)}</strong> in interest.` : ""}
+          ${cmp.interest_saved_with_avalanche > 0 ? ` Avalanche saves about <strong class="text-primary">${money(cmp.interest_saved_with_avalanche)}</strong> vs snowball.` : ""}
         </p>
         <h3 style="margin-bottom:0.5rem">Month-by-month (first ${Math.min((plan.steps || []).length, 120)})</h3>
         <div class="plan-steps-wrap">
@@ -5939,6 +6028,62 @@
     }
 
     $("#btn-run-plan").addEventListener("click", () => runDebtPlan());
+    const extraInput = $("#plan-extra");
+    const extraSlider = $("#plan-extra-slider");
+    const strategySel = $("#plan-strategy");
+    const strategyHint = $("#plan-strategy-hint");
+    const strategyHints = {
+      avalanche: "Highest APR first. Usually the least interest.",
+      hybrid: "Clears balances of $500 or less first (smallest first), then highest APR.",
+      snowball: "Smallest balance first for quicker wins.",
+      minimums: "Pays only stated minimums. Extra is ignored.",
+    };
+    function refreshStrategyHint() {
+      if (strategyHint && strategySel) {
+        strategyHint.textContent = strategyHints[strategySel.value] || strategyHints.avalanche;
+      }
+    }
+    if (strategySel) {
+      strategySel.addEventListener("change", () => {
+        refreshStrategyHint();
+        if (strategySel.value === "minimums") setDebtExtra(0);
+      });
+      refreshStrategyHint();
+    }
+    if (extraInput) {
+      extraInput.addEventListener("input", () => {
+        const extra = Math.max(parseFloat(extraInput.value) || 0, 0);
+        if (extraSlider) {
+          const max = Math.max(parseFloat(extraSlider.max) || 1000, extra, 1000);
+          extraSlider.max = String(Math.ceil(max / 10) * 10);
+          extraSlider.value = String(Math.min(extra, parseFloat(extraSlider.max)));
+        }
+      });
+      extraInput.addEventListener("change", () => {
+        setDebtExtra(extraInput.value);
+        runDebtPlan();
+      });
+    }
+    if (extraSlider) {
+      extraSlider.addEventListener("input", () => {
+        setDebtExtra(extraSlider.value);
+      });
+      extraSlider.addEventListener("change", () => runDebtPlan());
+    }
+    document.querySelectorAll("[data-extra-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setDebtExtra(btn.dataset.extraPick);
+        runDebtPlan();
+      });
+    });
+    const surplusBtn = $("#btn-use-surplus");
+    if (surplusBtn) {
+      surplusBtn.addEventListener("click", () => {
+        const amount = surplusBtn.dataset.extraPick || "0";
+        setDebtExtra(amount);
+        runDebtPlan();
+      });
+    }
     const debtCalBtn = $("#btn-debt-cal");
     if (debtCalBtn) {
       debtCalBtn.addEventListener("click", async () => {

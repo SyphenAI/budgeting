@@ -7,7 +7,15 @@ from datetime import date
 
 from sqlalchemy.orm import Session
 
-from .models import BudgetItem, Goal, Household, ItemName, RecurringBill
+from .models import (
+    BudgetItem,
+    CardTransaction,
+    Debt,
+    Goal,
+    Household,
+    ItemName,
+    RecurringBill,
+)
 
 SAMPLE_BILLS = [
     ("Rent", 1450.00, 1, "Housing"),
@@ -29,6 +37,13 @@ SAMPLE_CATEGORIES = [
     ("Paycheck", "income"),
 ]
 
+# Synthetic cards so Debt plan can be tried without real statements.
+SAMPLE_DEBTS = [
+    ("Everyday card", 380.00, 24.90, 25.00),
+    ("Rewards card", 1240.00, 19.90, 35.00),
+    ("Promo card", 460.00, 0.00, 40.00),
+]
+
 
 def household_has_real_data(db: Session, household_id: int) -> bool:
     if db.query(BudgetItem).filter(BudgetItem.household_id == household_id).first():
@@ -36,6 +51,8 @@ def household_has_real_data(db: Session, household_id: int) -> bool:
     if db.query(RecurringBill).filter(RecurringBill.household_id == household_id).first():
         return True
     if db.query(Goal).filter(Goal.household_id == household_id).first():
+        return True
+    if db.query(Debt).filter(Debt.household_id == household_id).first():
         return True
     return False
 
@@ -68,6 +85,8 @@ def load_sample_household(
         db.query(BudgetItem).filter(BudgetItem.household_id == hid).delete()
         db.query(RecurringBill).filter(RecurringBill.household_id == hid).delete()
         db.query(Goal).filter(Goal.household_id == hid).delete()
+        db.query(CardTransaction).filter(CardTransaction.household_id == hid).delete()
+        db.query(Debt).filter(Debt.household_id == hid).delete()
 
     household.name = "Sample Household"
     household.starting_balance = 1850.00
@@ -159,11 +178,24 @@ def load_sample_household(
             notes="Sample savings goal",
         )
     )
+    for name, balance, apr, min_payment in SAMPLE_DEBTS:
+        db.add(
+            Debt(
+                household_id=hid,
+                name=name,
+                balance=balance,
+                apr=apr,
+                min_payment=min_payment,
+                kind="card",
+                notes="Sample debt",
+            )
+        )
     db.commit()
     return {
         "ok": True,
         "household": household.name,
         "pay_frequency": household.pay_frequency,
         "bills": len(SAMPLE_BILLS),
+        "debts": len(SAMPLE_DEBTS),
         "message": "Sample household loaded. You can edit or delete anything.",
     }

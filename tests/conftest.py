@@ -14,7 +14,16 @@ from fastapi.testclient import TestClient
 
 from backend.app.db import Base, SessionLocal, engine, migrate_sqlite
 from backend.app.main import app, pwd
-from backend.app.models import BudgetItem, Goal, Household, RecurringBill, SessionToken, User
+from backend.app.models import (
+    BudgetItem,
+    CardTransaction,
+    Debt,
+    Goal,
+    Household,
+    RecurringBill,
+    SessionToken,
+    User,
+)
 from backend.app.seed import seed_if_empty
 
 
@@ -34,6 +43,8 @@ def client():
         db.query(BudgetItem).delete()
         db.query(RecurringBill).delete()
         db.query(Goal).delete()
+        db.query(CardTransaction).delete()
+        db.query(Debt).delete()
         hh = db.query(Household).first()
         if hh:
             hh.name = "My Household"
