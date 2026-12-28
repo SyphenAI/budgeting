@@ -105,6 +105,7 @@ from .card_statement import (
     card_preview_has_data,
     find_recurring_charges,
     order_card_statements_for_apply,
+    looks_like_card_payment,
     parse_card_pdf,
 )
 from .categorize import suggest_category
@@ -2499,11 +2500,21 @@ def _heal_spend_category(description: str, category: str, is_credit: bool) -> st
     cat = category or ""
     desc = description or ""
     guessed = suggest_category(desc, is_credit)
+    if guessed in ("Credit card payment", "Payment") or looks_like_card_payment(desc):
+        return guessed if guessed in ("Credit card payment", "Payment") else "Credit card payment"
     if not cat or cat in ("Other", "Water", "Fees"):
         return guessed
     if cat == "Groceries / Food" and guessed == "Gas / Transport":
         return guessed
     return cat
+
+
+def _is_spend_payment_row(description: str, category: str) -> bool:
+    cat = category or ""
+    guessed = suggest_category(description or "", False)
+    if cat in ("Credit card payment", "Payment") or guessed in ("Credit card payment", "Payment"):
+        return True
+    return looks_like_card_payment(description or "")
 
 
 @app.get("/api/cards/spend")
@@ -2526,8 +2537,11 @@ def card_spend(
     for t, d in rows:
         desc = t.description or ""
         cat = _heal_spend_category(desc, t.category or "", bool(t.is_credit))
+        is_credit = bool(t.is_credit) or _is_spend_payment_row(desc, cat)
         if cat != (t.category or ""):
             t.category = cat
+        if is_credit and not t.is_credit:
+            t.is_credit = True
         date_key = t.txn_date.isoformat() if t.txn_date else ""
         month_key = _spend_month_key(t.txn_date)
         if month_key:
@@ -2537,7 +2551,7 @@ def card_spend(
                 "date": date_key,
                 "description": desc,
                 "amount": float(t.amount),
-                "is_credit": bool(t.is_credit),
+                "is_credit": is_credit,
                 "category": cat,
                 "card_name": d.name,
                 "last4": d.last4 or "",
@@ -2557,6 +2571,8 @@ def card_spend(
     for i in actuals:
         desc = i.name or ""
         cat = _heal_spend_category(desc, i.category or "", False)
+        if _is_spend_payment_row(desc, cat) and cat not in ("Credit card payment", "Payment"):
+            cat = "Credit card payment"
         if cat != (i.category or "") and cat:
             i.category = cat
         date_key = i.due_date.isoformat() if i.due_date else ""

@@ -382,6 +382,110 @@ def test_categorizer_fuel_before_wholesale_and_dining_chains():
     assert suggest_category("OLIVE GARDEN", False) == "Dining / coffee"
 
 
+def test_checking_and_card_payment_patterns_classify_as_credit_card_payment():
+    assert suggest_category("AMERICAN EXPRESS ACH PMT", False) == "Credit card payment"
+    assert suggest_category("AMEX ACH PMT", False) == "Credit card payment"
+    assert suggest_category("BANK OF AMERICA PAYMENT", False) == "Credit card payment"
+    assert suggest_category("CITI AUTOPAY", False) == "Credit card payment"
+    assert suggest_category("AUTOPAY 1234 AUTO-PMT", False) == "Credit card payment"
+    assert suggest_category("AUTOPAY PAYMENT", False) == "Credit card payment"
+    assert suggest_category("PAYMENT - THANK YOU", False) in ("Credit card payment", "Payment")
+    assert suggest_category("ONLINE PAYMENT", False) == "Credit card payment"
+
+
+def test_card_spend_excludes_autopay_and_checking_card_payments(client):
+    headers = _ready(client)
+    applied = client.post(
+        "/api/cards/apply",
+        headers=headers,
+        json={
+            "name": "Sample Rewards",
+            "last4": "1234",
+            "new_balance": 90.00,
+            "min_payment": 25.00,
+            "put_min_on_calendar": False,
+            "transactions": [
+                {
+                    "date": "2026-12-04",
+                    "description": "SAMPLE CAFE",
+                    "amount": 8.50,
+                    "is_credit": False,
+                    "category": "Dining / coffee",
+                },
+                {
+                    "date": "2026-12-05",
+                    "description": "AUTOPAY 1234 AUTO-PMT",
+                    "amount": 90.00,
+                    "is_credit": False,
+                    "category": "Other",
+                },
+                {
+                    "date": "2026-12-06",
+                    "description": "PAYMENT - THANK YOU",
+                    "amount": 40.00,
+                    "is_credit": False,
+                    "category": "Other",
+                },
+                {
+                    "date": "2026-12-07",
+                    "description": "ONLINE PAYMENT",
+                    "amount": 15.00,
+                    "is_credit": False,
+                    "category": "Other",
+                },
+            ],
+        },
+    )
+    assert applied.status_code == 200, applied.text
+
+    for name, amount, day in (
+        ("AMERICAN EXPRESS ACH PMT", 120.00, "2026-12-08"),
+        ("BANK OF AMERICA PAYMENT", 75.00, "2026-12-09"),
+        ("SAMPLE HARDWARE", 18.00, "2026-12-10"),
+    ):
+        created = client.post(
+            "/api/items",
+            headers=headers,
+            json={
+                "name": name,
+                "item_type": "actual",
+                "amount": amount,
+                "due_date": day,
+                "frequency": "once",
+                "category": "Other",
+            },
+        )
+        assert created.status_code == 200, created.text
+
+    spend = client.get("/api/cards/spend?month=all", headers=headers)
+    assert spend.status_code == 200, spend.text
+    body = spend.json()
+    descriptions = {row["description"] for row in body["items"]}
+    assert "SAMPLE CAFE" in descriptions
+    assert "SAMPLE HARDWARE" in descriptions
+    assert "AUTOPAY 1234 AUTO-PMT" not in descriptions
+    assert "PAYMENT - THANK YOU" not in descriptions
+    assert "ONLINE PAYMENT" not in descriptions
+    assert "AMERICAN EXPRESS ACH PMT" not in descriptions
+    assert "BANK OF AMERICA PAYMENT" not in descriptions
+    hardware = [row for row in body["items"] if row["description"] == "SAMPLE HARDWARE"]
+    assert hardware and hardware[0]["category"] == "Other"
+    assert body["total"] == 26.50
+
+    db = SessionLocal()
+    try:
+        autopay = (
+            db.query(CardTransaction)
+            .filter(CardTransaction.description == "AUTOPAY 1234 AUTO-PMT")
+            .first()
+        )
+        assert autopay is not None
+        assert bool(autopay.is_credit) is True
+        assert autopay.category in ("Credit card payment", "Payment")
+    finally:
+        db.close()
+
+
 def test_card_spend_heals_miscategorized_fuel(client):
     headers = _ready(client)
     applied = client.post(

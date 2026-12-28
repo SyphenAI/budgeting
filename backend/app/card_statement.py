@@ -16,6 +16,16 @@ from .categorize import looks_like_subscription, suggest_category
 
 SKIP_SPEND_CATS = {"Payment", "Transfer", "Credit card payment", "Income"}
 
+_CARD_PAYMENT_DESC = re.compile(
+    r"auto-?pmt|autopay|payment\s*-?\s*thank(?:\s+you)?|online payment|"
+    r"payment thank|payment received|statement credit|refund",
+    re.I,
+)
+
+
+def looks_like_card_payment(description: str) -> bool:
+    return bool(_CARD_PAYMENT_DESC.search(description or ""))
+
 
 _SKIP_TXN = (
     "purchase interest charge",
@@ -54,9 +64,7 @@ def parse_card_pdf(raw: bytes) -> dict[str, Any]:
             if "interest" in low and summary.get("interest_charged") in (None, 0):
                 summary["interest_charged"] = round(float(r.amount), 2)
             continue
-        is_credit = bool(r.is_income) or bool(
-            re.search(r"payment thank|payment received|statement credit|refund", low)
-        )
+        is_credit = bool(r.is_income) or looks_like_card_payment(desc)
         txns.append(
             {
                 "date": r.date.isoformat(),
@@ -738,7 +746,7 @@ def analyze_card_spend(rows: list[dict]) -> dict:
         if cat in SKIP_SPEND_CATS:
             continue
         desc = (r.get("description") or "").lower()
-        if "thank you" in desc or "automatic payment" in desc:
+        if "thank you" in desc or "automatic payment" in desc or looks_like_card_payment(desc):
             continue
         spend.append({**r, "category": cat, "key": merchant_key(r.get("description") or "", r.get("amount"))})
 
