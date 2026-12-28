@@ -18,6 +18,7 @@ from backend.app.models import (
     BudgetItem,
     CardTransaction,
     Debt,
+    EmergencyFund,
     Goal,
     Household,
     RecurringBill,
@@ -45,6 +46,7 @@ def client():
         db.query(Goal).delete()
         db.query(CardTransaction).delete()
         db.query(Debt).delete()
+        db.query(EmergencyFund).delete()
         hh = db.query(Household).first()
         if hh:
             hh.name = "My Household"

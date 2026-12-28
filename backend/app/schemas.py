@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
 from datetime import date as Date
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 ItemType = Literal["bill", "estimate", "paycheck", "actual", "balance"]
@@ -222,6 +223,39 @@ class CalendarResponse(BaseModel):
     days: list[CalendarDay]
 
 
+class EmergencyFundOut(BaseModel):
+    balance: float
+    target: float
+    monthly_contribution: float
+    deduct_from_eom: bool
+    pct_funded: float
+
+
+class EmergencyFundUpdate(BaseModel):
+    balance: float
+    target: float
+    monthly_contribution: float
+    deduct_from_eom: bool = True
+
+    @field_validator("balance", "target", "monthly_contribution")
+    @classmethod
+    def _nonneg_finite(cls, value: float) -> float:
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Must be a non-negative finite number")
+        return float(value)
+
+
+class EmergencyFundContribute(BaseModel):
+    amount: float
+
+    @field_validator("amount")
+    @classmethod
+    def _finite_nonzero(cls, value: float) -> float:
+        if not math.isfinite(value) or value == 0:
+            raise ValueError("Amount must be a non-zero finite number")
+        return float(value)
+
+
 class MetricsResponse(BaseModel):
     month_income: float
     month_expenses: float
@@ -233,6 +267,9 @@ class MetricsResponse(BaseModel):
     net: float
     by_category: dict[str, float]
     by_type: dict[str, float]
+    end_of_month_cash: float = 0.0
+    emergency_fund: EmergencyFundOut | None = None
+    cash_after_emergency_fund: float = 0.0
 
 
 class UpcomingResponse(BaseModel):

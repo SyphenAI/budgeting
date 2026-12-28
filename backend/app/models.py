@@ -57,6 +57,9 @@ class Household(Base):
     investments: Mapped[list["Investment"]] = relationship(back_populates="household")
     jobs: Mapped[list["JobPay"]] = relationship(back_populates="household")
     recurring_bills: Mapped[list["RecurringBill"]] = relationship(back_populates="household")
+    emergency_fund: Mapped["EmergencyFund | None"] = relationship(
+        back_populates="household", uselist=False
+    )
 
 
 class ItemName(Base):
@@ -259,6 +262,23 @@ class RecurringBill(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     household: Mapped[Household] = relationship(back_populates="recurring_bills")
+
+
+class EmergencyFund(Base):
+    """Household emergency-fund reserve. Not a calendar spend item."""
+
+    __tablename__ = "emergency_fund"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    household_id: Mapped[int] = mapped_column(
+        ForeignKey("households.id"), unique=True, index=True
+    )
+    balance: Mapped[float] = mapped_column(Float, default=0.0)
+    target: Mapped[float] = mapped_column(Float, default=0.0)
+    monthly_contribution: Mapped[float] = mapped_column(Float, default=0.0)
+    deduct_from_eom: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    household: Mapped[Household] = relationship(back_populates="emergency_fund")
 
 
 class SessionToken(Base):
