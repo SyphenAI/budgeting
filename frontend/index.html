@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.13.1" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.13.1" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.13.1" defer></script>
-  <script src="/static/js/app.js?v=1.13.1" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.14.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.14.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.14.0" defer></script>
+  <script src="/static/js/app.js?v=1.14.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -223,11 +223,16 @@
 
           <div class="dash-top home-overview">
             <div class="metrics-grid" id="stat-cards"></div>
-            <div class="chart-box">
-              <h3>Spend by category</h3>
-              <p class="form-hint" id="spend-cat-hint" style="margin:0 0 0.4rem">Tap a slice or name to see this month’s items.</p>
-              <div class="chart-canvas-wrap" id="chart-category-wrap">
-                <canvas id="chart-category"></canvas>
+            <div class="chart-box spend-tile" id="spend-tile">
+              <div class="spend-tile-head">
+                <h3 id="spend-tile-title">Spend by category</h3>
+                <p class="form-hint" id="spend-cat-hint">Tap a slice or category to see this month’s items.</p>
+              </div>
+              <div class="spend-tile-body" id="spend-tile-overview">
+                <div class="spend-donut-wrap" id="chart-category-wrap">
+                  <canvas id="chart-category" aria-label="Spend by category"></canvas>
+                </div>
+                <div class="spend-legend" id="spend-legend" role="list"></div>
               </div>
               <div id="spend-cat-detail" class="spend-cat-detail" hidden></div>
             </div>
@@ -1268,13 +1273,22 @@
           </div>
           <div class="metrics-grid" id="spend-summary" style="margin-bottom:1.15rem;max-width:720px"></div>
           <div class="charts-row" style="margin-bottom:1.5rem">
-            <div class="chart-card">
+            <div class="chart-card" id="spend-cat-card">
               <h3>By category</h3>
-              <canvas id="chart-spend-cat"></canvas>
+              <p class="form-hint" id="spend-tab-hint">Tap a slice or category to see the charges.</p>
+              <div class="spend-tab-body" id="spend-tab-overview">
+                <div class="spend-donut-wrap">
+                  <canvas id="chart-spend-cat" aria-label="Spend by category"></canvas>
+                </div>
+                <div class="spend-legend" id="spend-tab-legend" role="list"></div>
+              </div>
+              <div id="spend-tab-detail" class="spend-cat-detail" hidden></div>
             </div>
             <div class="chart-card">
               <h3>By card</h3>
-              <canvas id="chart-spend-card"></canvas>
+              <div class="spend-donut-wrap spend-donut-wrap-card">
+                <canvas id="chart-spend-card" aria-label="Spend by card"></canvas>
+              </div>
             </div>
           </div>
           <div class="table-wrap" style="margin-bottom:1.5rem">
