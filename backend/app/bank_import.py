@@ -358,8 +358,9 @@ def _parse_date(s: str) -> Optional[date]:
     s = (s or "").strip().strip('"')
     if not s:
         return None
-    # Strip time portion
-    if " " in s and not re.match(r"^\d{1,2}/\d{1,2}/\d{2,4}\s", s):
+    # Strip a trailing time on numeric dates ("03/01/2026 12:00:00").
+    # Keep month-name dates intact ("Jan 04, 2027").
+    if re.match(r"^\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\s+\d", s):
         s = s.split(" ")[0]
     for fmt in (
         "%Y-%m-%d",

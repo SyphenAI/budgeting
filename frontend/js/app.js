@@ -28,6 +28,7 @@
     cardRecurringQ: "",
     cardRecurringKind: "active",
     spendCatFilter: "",
+    spendMonth: null,
     homeSpendCat: "",
     homeSpendSort: "amount",
     homeSpendGroup: false,
@@ -3482,9 +3483,39 @@
   let spendCatChart = null;
   let spendCardChart = null;
 
+  const SPEND_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  function formatSpendMonth(ym) {
+    const raw = String(ym || "");
+    const m = raw.match(/^(\d{4})-(\d{2})$/);
+    if (!m) return raw;
+    const idx = Number(m[2]) - 1;
+    return `${SPEND_MONTH_NAMES[idx] || m[2]} ${m[1]}`;
+  }
+
+  function fillSpendMonthSelect(data) {
+    const sel = $("#spend-month");
+    if (!sel) return;
+    const months = Array.isArray(data && data.available_months) ? data.available_months : [];
+    const selected = (data && data.selected_month) || state.spendMonth || "all";
+    const options = [`<option value="all">All months</option>`].concat(
+      months.map((ym) => `<option value="${escapeAttr(ym)}">${escapeHtml(formatSpendMonth(ym))}</option>`)
+    );
+    sel.innerHTML = options.join("");
+    sel.value = selected === "all" || months.includes(selected) ? selected : months[0] || "all";
+  }
+
   async function refreshSpend() {
-    const data = await api("/api/cards/spend");
+    if (state.spendMonth == null) {
+      const probe = await api("/api/cards/spend?month=all");
+      const latest = (probe.available_months || [])[0];
+      state.spendMonth = latest || "all";
+    }
+    const month = state.spendMonth || "all";
+    const data = await api(`/api/cards/spend?month=${encodeURIComponent(month)}`);
     state.spendData = data;
+    state.spendMonth = data.selected_month || month;
+    fillSpendMonthSelect(data);
     renderSpendView();
   }
 
@@ -4999,6 +5030,15 @@
       btn.addEventListener("click", () => setView(btn.dataset.view));
     });
 
+    const spendMonth = $("#spend-month");
+    if (spendMonth) {
+      spendMonth.addEventListener("change", async () => {
+        state.spendMonth = spendMonth.value || "all";
+        state.spendCatFilter = "";
+        await refreshSpend();
+      });
+    }
+
     $("#prev-month").addEventListener("click", async () => {
       state.month -= 1;
       if (state.month < 1) {
@@ -5764,7 +5804,7 @@
             method: "POST",
             json: {
               debt_id: p.matched_debt_id || null,
-              name: s.card_name || "Chase card",
+              name: s.card_name || "Credit card",
               last4: s.last4 || "",
               new_balance: parseFloat($("#card-edit-balance")?.value) || 0,
               apr: parseFloat($("#card-edit-apr")?.value) || 0,
@@ -5830,7 +5870,7 @@
                 : Number(data.matched_min_payment) || 0;
           return {
             debt_id: data.matched_debt_id || null,
-            name: s.card_name || "Chase card",
+            name: s.card_name || "Credit card",
             last4: s.last4 || "",
             new_balance: Number.isFinite(balance) ? balance : 0,
             apr: Number.isFinite(apr) ? apr : 0,

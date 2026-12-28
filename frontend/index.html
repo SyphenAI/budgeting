@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.15.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.15.0" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.15.0" defer></script>
-  <script src="/static/js/app.js?v=1.15.0" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.16.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.16.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.16.0" defer></script>
+  <script src="/static/js/app.js?v=1.16.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -1265,9 +1265,17 @@
           <div class="page-head">
             <div>
               <span class="section-label">All cards</span>
-              <h1>Spend
-                <button type="button" class="help-icon" data-help="Adds up charges from every credit-card PDF you uploaded. No bank login. Payments back to the card are left out. Categories are guessed from the merchant name (coffee, groceries, shopping…) so you can see the real mix across 10 cards, not one issuer app.">?</button>
-              </h1>
+              <div class="spend-head-row">
+                <h1>Spend
+                  <button type="button" class="help-icon" data-help="Adds up charges from every credit-card PDF you uploaded. No bank login. Payments back to the card are left out. Categories are guessed from the merchant name (coffee, groceries, shopping…) so you can see the real mix across 10 cards, not one issuer app. Use the month picker so new statements do not pile onto earlier months unless you choose All months.">?</button>
+                </h1>
+                <label class="spend-month-pill" for="spend-month">
+                  <span class="spend-month-label">Month</span>
+                  <select id="spend-month" aria-label="Spend month">
+                    <option value="all">All months</option>
+                  </select>
+                </label>
+              </div>
               <div class="sub">Coffee, groceries, utilities — every uploaded card plus imported checking (Chase, Bank of America, …)</div>
             </div>
           </div>

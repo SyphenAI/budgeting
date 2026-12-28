@@ -95,7 +95,15 @@ def _pdf_to_text(raw: bytes) -> str:
     layout = _pdf_text_by_rows(raw)
     plain = extract_pdf_text(raw)
     def _score(t: str) -> int:
-        return len(re.findall(r"\b\d{1,2}/\d{1,2}\b", t or ""))
+        slash = len(re.findall(r"\b\d{1,2}/\d{1,2}\b", t or ""))
+        named = len(
+            re.findall(
+                r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}\b",
+                t or "",
+                re.I,
+            )
+        )
+        return slash + named
     chosen = layout if _score(layout) >= _score(plain) else plain
     if _score(plain) > 0 and _score(layout) > 0 and abs(_score(layout) - _score(plain)) <= 2:
         # Both look similar; layout usually preserves rows better
@@ -196,6 +204,8 @@ def _detect_pdf_bank(text: str) -> str:
         return "wells_fargo"
     if "citibank" in t or "citi.com" in t:
         return "citi"
+    if "capital one" in t or "capitalone.com" in t:
+        return "capital_one"
     if "u.s. bank" in t or "us bank" in t:
         return "us_bank"
     return "generic"

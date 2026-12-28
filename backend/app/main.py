@@ -7,7 +7,7 @@ import secrets
 from calendar import monthrange
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import shutil
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -2128,10 +2128,12 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
         others = _card_min_calendar_items(db, hh.id, debt)
         if others:
             for row in others:
+                kept_auto_pay = bool(getattr(row, "auto_pay", False))
                 row.name = name
                 row.amount = float(debt.min_payment)
                 row.item_type = "bill"
                 row.frequency = "monthly"
+                row.auto_pay = kept_auto_pay
             db.commit()
             _dedupe_named_monthlies(db, hh.id, name)
             latest = sorted(others, key=lambda row: (row.due_date or date.min, row.id))[-1]
@@ -2142,11 +2144,13 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
                 "message": f"Updated {name} on the calendar ({float(debt.min_payment):.2f}).",
             }
     if existing:
+        kept_auto_pay = bool(getattr(existing, "auto_pay", False))
         existing.name = name
         existing.amount = float(debt.min_payment)
         existing.due_date = due
         existing.item_type = "bill"
         existing.frequency = "monthly"
+        existing.auto_pay = kept_auto_pay
         db.commit()
         _dedupe_named_monthlies(db, hh.id, name)
         return {
@@ -2155,6 +2159,8 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
             "item_id": existing.id,
             "message": f"Updated {name} on the calendar ({float(debt.min_payment):.2f}).",
         }
+    series = _card_min_calendar_items(db, hh.id, debt)
+    inherit_auto_pay = any(bool(getattr(row, "auto_pay", False)) for row in series)
     item = BudgetItem(
         household_id=hh.id,
         name=name,
@@ -2166,6 +2172,7 @@ def _put_card_min_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
         notes=f"Minimum payment from card statement · due {due.isoformat()}",
         category="Debt",
         is_subscription=False,
+        auto_pay=inherit_auto_pay,
     )
     db.add(item)
     db.commit()
@@ -2270,6 +2277,26 @@ def _put_loan_on_calendar(db: Session, hh: Household, debt: Debt) -> dict:
     }
 
 
+def _is_generic_card_name(name: str) -> bool:
+    raw = (name or "").strip()
+    if not raw:
+        return True
+    n = raw.lower().replace("…", " ").replace("...", " ")
+    n = re.sub(r"[.#]", " ", n)
+    n = re.sub(r"\s+", " ", n).strip()
+    return bool(re.fullmatch(r"(?:chase card|credit card|card)(?: \d{4})?", n))
+
+
+def _preserved_card_name(existing: str, incoming: str) -> str:
+    current = (existing or "").strip()
+    proposed = (incoming or "").strip()
+    if current and not _is_generic_card_name(current):
+        return current
+    if proposed:
+        return proposed
+    return current or "Credit card"
+
+
 def _apply_card_statement(db: Session, hh: Household, body: CardApplyRequest) -> dict:
     """Save one statement onto a card. Newer summaries overwrite older ones."""
     last4 = (body.last4 or "").strip()[-4:]
@@ -2280,10 +2307,11 @@ def _apply_card_statement(db: Session, hh: Household, body: CardApplyRequest) ->
             raise HTTPException(status_code=404, detail="Card not found")
     if debt is None and last4:
         debt = db.query(Debt).filter(Debt.household_id == hh.id, Debt.last4 == last4).first()
+    matched_existing = debt is not None
     if debt is None:
         debt = Debt(
             household_id=hh.id,
-            name=(body.name or "Chase card").strip()[:120],
+            name=(body.name or "Credit card").strip()[:120],
             balance=0.0,
             apr=0.0,
             min_payment=0.0,
@@ -2291,10 +2319,14 @@ def _apply_card_statement(db: Session, hh: Household, body: CardApplyRequest) ->
         )
         db.add(debt)
         db.flush()
-    debt.name = (body.name or debt.name).strip()[:120]
+    if matched_existing:
+        debt.name = _preserved_card_name(debt.name, body.name or "")[:120]
+    else:
+        debt.name = (body.name or debt.name or "Credit card").strip()[:120]
     if last4:
         debt.last4 = last4
-        if "…" not in debt.name and last4 not in debt.name:
+        keep_custom = matched_existing and not _is_generic_card_name(debt.name)
+        if not keep_custom and "…" not in debt.name and last4 not in debt.name:
             debt.name = f"{debt.name} …{last4}"[:120]
     debt.balance = float(body.new_balance)
     if body.apr and body.apr > 0:
@@ -2440,10 +2472,49 @@ def cards_apply_batch(
     }
 
 
+def _spend_month_key(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    if hasattr(value, "isoformat"):
+        text = value.isoformat()
+    else:
+        text = str(value).strip()
+    if len(text) >= 7 and text[4] == "-":
+        return text[:7]
+    return ""
+
+
+def _normalize_spend_month(month: Optional[str]) -> str:
+    raw = (month or "").strip().lower()
+    if not raw or raw == "all":
+        return "all"
+    if re.fullmatch(r"\d{4}-\d{2}", raw):
+        year, mon = raw.split("-")
+        if 1 <= int(mon) <= 12:
+            return f"{year}-{mon}"
+    return "all"
+
+
+def _heal_spend_category(description: str, category: str, is_credit: bool) -> str:
+    cat = category or ""
+    desc = description or ""
+    guessed = suggest_category(desc, is_credit)
+    if not cat or cat in ("Other", "Water", "Fees"):
+        return guessed
+    if cat == "Groceries / Food" and guessed == "Gas / Transport":
+        return guessed
+    return cat
+
+
 @app.get("/api/cards/spend")
-def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def card_spend(
+    month: Optional[str] = Query(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     """Spending across every uploaded card statement (no bank login)."""
     hh = get_household(db)
+    selected = _normalize_spend_month(month)
     rows = (
         db.query(CardTransaction, Debt)
         .join(Debt, Debt.id == CardTransaction.debt_id)
@@ -2451,16 +2522,19 @@ def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)
         .all()
     )
     payload = []
+    months: set[str] = set()
     for t, d in rows:
         desc = t.description or ""
-        cat = t.category or ""
-        if not cat or cat in ("Other", "Water", "Fees"):
-            cat = suggest_category(desc, bool(t.is_credit))
-            if cat != (t.category or ""):
-                t.category = cat
+        cat = _heal_spend_category(desc, t.category or "", bool(t.is_credit))
+        if cat != (t.category or ""):
+            t.category = cat
+        date_key = t.txn_date.isoformat() if t.txn_date else ""
+        month_key = _spend_month_key(t.txn_date)
+        if month_key:
+            months.add(month_key)
         payload.append(
             {
-                "date": t.txn_date.isoformat() if t.txn_date else "",
+                "date": date_key,
                 "description": desc,
                 "amount": float(t.amount),
                 "is_credit": bool(t.is_credit),
@@ -2482,10 +2556,16 @@ def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)
     )
     for i in actuals:
         desc = i.name or ""
-        cat = i.category or suggest_category(desc, False)
+        cat = _heal_spend_category(desc, i.category or "", False)
+        if cat != (i.category or "") and cat:
+            i.category = cat
+        date_key = i.due_date.isoformat() if i.due_date else ""
+        month_key = _spend_month_key(i.due_date)
+        if month_key:
+            months.add(month_key)
         payload.append(
             {
-                "date": i.due_date.isoformat() if i.due_date else "",
+                "date": date_key,
                 "description": desc,
                 "amount": float(i.amount),
                 "is_credit": False,
@@ -2496,7 +2576,13 @@ def card_spend(user: User = Depends(current_user), db: Session = Depends(get_db)
             }
         )
     db.commit()
-    return analyze_card_spend(payload)
+    available = sorted(months, reverse=True)
+    if selected != "all":
+        payload = [row for row in payload if _spend_month_key(row.get("date")) == selected]
+    result = analyze_card_spend(payload)
+    result["available_months"] = available
+    result["selected_month"] = selected
+    return result
 
 
 @app.get("/api/cards")
