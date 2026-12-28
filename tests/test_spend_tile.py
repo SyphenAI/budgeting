@@ -15,12 +15,12 @@ def _ready(client):
     return auth_header()
 
 
-def test_version_is_1_16_0():
+def test_version_is_1_17_0():
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-    assert version == "1.16.0"
+    assert version == "1.17.0"
     index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    assert "v=1.16.0" in index
-    assert "v=1.15.0" not in index
+    assert "v=1.17.0" in index
+    assert "v=1.16.0" not in index
 
 
 def test_spend_tile_markup_is_compact_and_drillable():

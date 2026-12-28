@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Household Money</title>
   <link rel="icon" type="image/png" href="/brand/assets/logo_icon.png" />
-  <link rel="stylesheet" href="/brand/base.css?v=1.16.0" />
-  <link rel="stylesheet" href="/static/css/app.css?v=1.16.0" />
-  <script src="/static/js/vendor/chart.umd.min.js?v=1.16.0" defer></script>
-  <script src="/static/js/app.js?v=1.16.0" defer></script>
+  <link rel="stylesheet" href="/brand/base.css?v=1.17.0" />
+  <link rel="stylesheet" href="/static/css/app.css?v=1.17.0" />
+  <script src="/static/js/vendor/chart.umd.min.js?v=1.17.0" defer></script>
+  <script src="/static/js/app.js?v=1.17.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -1805,6 +1805,47 @@
             </div>
           </div>
         </section>
+
+        <!-- EMERGENCY FUND MODAL -->
+        <div id="emergency-fund-modal" class="modal-overlay" hidden>
+          <div class="modal-card form-panel" role="dialog" aria-labelledby="emergency-fund-title" aria-modal="true">
+            <h2 id="emergency-fund-title">Emergency Fund</h2>
+            <p class="form-hint">Cash set aside for surprises. Adding to the fund does not count as spending.</p>
+            <form id="emergency-fund-form">
+              <div class="form-group">
+                <label for="ef-balance">Current balance</label>
+                <input id="ef-balance" class="input-money" type="number" step="0.01" min="0" required />
+              </div>
+              <div class="form-group">
+                <label for="ef-target">Target goal</label>
+                <input id="ef-target" class="input-money" type="number" step="0.01" min="0" required />
+              </div>
+              <div class="form-group">
+                <label for="ef-monthly">Monthly reserve</label>
+                <input id="ef-monthly" class="input-money" type="number" step="0.01" min="0" required />
+              </div>
+              <div class="form-group">
+                <label style="display:flex;align-items:center;gap:0.5rem;text-transform:none;letter-spacing:0;font-size:0.875rem;font-weight:500;color:var(--text-secondary)">
+                  <input type="checkbox" id="ef-deduct" style="width:auto" checked />
+                  Deduct monthly reserve from End-of-month cash
+                </label>
+              </div>
+              <div class="form-group ef-contribute-row">
+                <label for="ef-contribute-amount">Add to fund</label>
+                <div class="ef-contribute-controls">
+                  <input id="ef-contribute-amount" class="input-money" type="number" step="0.01" placeholder="Amount" />
+                  <button class="btn btn-outline" type="button" id="ef-contribute-btn">+ Add to fund</button>
+                </div>
+                <div class="form-hint">Use a minus to log a withdrawal. Spend by category stays the same.</div>
+              </div>
+              <div class="modal-actions">
+                <button class="btn btn-primary write-only" type="submit">Save</button>
+                <button class="btn btn-ghost" type="button" id="ef-cancel">Cancel</button>
+                <span id="ef-msg" class="form-hint"></span>
+              </div>
+            </form>
+          </div>
+        </div>
 
         <!-- EDIT ITEM MODAL -->
         <div id="edit-item-modal" class="modal-overlay" hidden>

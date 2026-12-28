@@ -13,6 +13,7 @@
     metrics: null,
     household: null,
     snapshot: null,
+    emergencyFund: null,
     selectedDate: null,
     idleTimer: null,
     idleMinutes: DEFAULT_IDLE_MIN,
@@ -116,6 +117,11 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      const efModal = $("#emergency-fund-modal");
+      if (efModal && !efModal.hidden) {
+        closeEmergencyFundModal();
+        return;
+      }
       hideHelp();
       const dash = $("#view-dashboard");
       const spend = $("#view-spend");
@@ -495,6 +501,7 @@
     state.metrics = metrics;
     state.household = hh;
     state.snapshot = snap;
+    state.emergencyFund = (metrics && metrics.emergency_fund) || null;
     if (hh && hh.idle_minutes) applyIdleMinutes(hh.idle_minutes);
     setHouseholdNameDisplay(hh.name);
     const sub = $("#dash-sub");
@@ -919,11 +926,13 @@
   function renderSnapshot(s, m, cal) {
     const el = $("#snapshot-hero");
     if (!el) return;
-    const cashAtEnd = cal
-      ? Number(
-          cal.ending_balance_est ?? cal.ending_balance ?? s.cash ?? 0
-        )
-      : Number(s.cash || 0);
+    const cashAtEnd = m && m.end_of_month_cash != null
+      ? Number(m.end_of_month_cash)
+      : cal
+        ? Number(
+            cal.ending_balance_est ?? cal.ending_balance ?? s.cash ?? 0
+          )
+        : Number(s.cash || 0);
     const nw =
       cashAtEnd + Number(s.investments_total || 0) - Number(s.debts_total || 0);
     const nwCls = nw >= 0 ? "positive" : "negative";
@@ -952,6 +961,13 @@
         <div class="stat-value ${Number(s.cash) >= 0 ? "positive" : "negative"}">${money(s.cash)}</div>
         <div class="stat-hint">Bank balance or starting cash</div>
       </div>
+      <div class="stat" id="eom-cash-tile">
+        <div class="stat-label">End of month ${helpBtn("Planned checking cash at month end, including unpaid bills and estimates. This matches the calendar plan and is not reduced by the emergency-fund reserve.")}</div>
+        <div class="stat-value ${cashAtEnd >= 0 ? "positive" : "negative"}">${money(cashAtEnd)}</div>
+        <div class="stat-hint">Checking cash after this month’s plan</div>
+        ${afterEmergencyFundLine(m, cashAtEnd)}
+      </div>
+      ${emergencyFundTile(m)}
       <div class="stat">
         <div class="stat-label">Investments ${helpBtn("Sum of the simple investment buckets you added (401k, IRA, etc.). Update values when you check those accounts.")}</div>
         <div class="stat-value positive">${money(s.investments_total)}</div>
@@ -971,6 +987,95 @@
       if (e.target.closest(".help-icon")) return;
       setView("goals");
     });
+    el.querySelector("[data-open-ef]")?.addEventListener("click", (e) => {
+      if (e.target.closest(".help-icon")) return;
+      openEmergencyFundModal();
+    });
+    el.querySelector("[data-open-ef]")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openEmergencyFundModal();
+      }
+    });
+  }
+
+  function afterEmergencyFundLine(m, cashAtEnd) {
+    const ef = (m && m.emergency_fund) || state.emergencyFund;
+    if (!ef || !ef.deduct_from_eom || !(Number(ef.monthly_contribution) > 0)) {
+      return "";
+    }
+    const after =
+      m && m.cash_after_emergency_fund != null
+        ? Number(m.cash_after_emergency_fund)
+        : Number(cashAtEnd) - Number(ef.monthly_contribution || 0);
+    const cls = after >= 0 ? "positive" : "negative";
+    return `<div class="snap-after-ef ${cls}">After emergency fund: ${money(after)}</div>`;
+  }
+
+  function emergencyFundTile(m) {
+    const ef = (m && m.emergency_fund) || state.emergencyFund || {
+      balance: 0,
+      target: 0,
+      monthly_contribution: 0,
+      deduct_from_eom: true,
+      pct_funded: 0,
+    };
+    const balance = Number(ef.balance || 0);
+    const target = Number(ef.target || 0);
+    const monthly = Number(ef.monthly_contribution || 0);
+    const pct = target > 0 ? Math.max(0, Number(ef.pct_funded || 0)) : 0;
+    const barPct = Math.min(100, pct);
+    const progress =
+      target > 0
+        ? `<div class="ef-progress" aria-hidden="true"><span style="width:${barPct}%"></span></div>
+           <div class="stat-hint">${pct.toFixed(pct % 1 ? 1 : 0)}% of ${money(target)}</div>`
+        : `<div class="stat-hint">No goal set yet</div>`;
+    const reserve =
+      monthly > 0 ? `${money(monthly)}/mo reserved` : "Set a reserve target";
+    const canEdit = !isViewer();
+    const editHint = canEdit
+      ? `<span class="ef-edit write-only">Edit</span>`
+      : "";
+    return `
+      <div class="stat snap-ef ${canEdit ? "snap-link" : ""}" ${
+        canEdit
+          ? 'data-open-ef role="button" tabindex="0" title="Edit emergency fund"'
+          : ""
+      }>
+        <div class="stat-label">Emergency Fund ${helpBtn("Cash set aside for surprises. This tile does not change Spend by category. Monthly reserve can be subtracted from End of month cash so you see what is left to spend.")}</div>
+        <div class="ef-tile-top">
+          <div class="stat-value positive">${money(balance)}</div>
+          ${editHint}
+        </div>
+        ${progress}
+        <div class="stat-hint">${reserve}</div>
+      </div>`;
+  }
+
+  function openEmergencyFundModal() {
+    if (isViewer()) return;
+    const modal = $("#emergency-fund-modal");
+    if (!modal) return;
+    const ef = state.emergencyFund || {
+      balance: 0,
+      target: 0,
+      monthly_contribution: 0,
+      deduct_from_eom: true,
+    };
+    $("#ef-balance").value = Number(ef.balance || 0).toFixed(2);
+    $("#ef-target").value = Number(ef.target || 0).toFixed(2);
+    $("#ef-monthly").value = Number(ef.monthly_contribution || 0).toFixed(2);
+    $("#ef-deduct").checked = ef.deduct_from_eom !== false;
+    $("#ef-contribute-amount").value = "";
+    const msg = $("#ef-msg");
+    if (msg) msg.textContent = "";
+    modal.hidden = false;
+    $("#ef-balance")?.focus();
+  }
+
+  function closeEmergencyFundModal() {
+    const modal = $("#emergency-fund-modal");
+    if (modal) modal.hidden = true;
   }
 
   function isMustPayItem(it) {
@@ -5138,6 +5243,65 @@
     if (editModal) {
       editModal.addEventListener("click", (e) => {
         if (e.target === editModal) closeEditItemModal();
+      });
+    }
+
+    const efForm = $("#emergency-fund-form");
+    if (efForm) {
+      efForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (isViewer()) return;
+        const msg = $("#ef-msg");
+        try {
+          const saved = await api("/api/emergency-fund", {
+            method: "PUT",
+            json: {
+              balance: parseFloat($("#ef-balance").value),
+              target: parseFloat($("#ef-target").value),
+              monthly_contribution: parseFloat($("#ef-monthly").value),
+              deduct_from_eom: !!$("#ef-deduct")?.checked,
+            },
+          });
+          state.emergencyFund = saved;
+          if (msg) msg.textContent = "Saved.";
+          closeEmergencyFundModal();
+          await refreshDashboard();
+        } catch (ex) {
+          if (msg) msg.textContent = ex.message || "Could not save emergency fund.";
+        }
+      });
+    }
+    const efContribute = $("#ef-contribute-btn");
+    if (efContribute) {
+      efContribute.addEventListener("click", async () => {
+        if (isViewer()) return;
+        const msg = $("#ef-msg");
+        const amount = parseFloat($("#ef-contribute-amount").value);
+        if (!Number.isFinite(amount) || amount === 0) {
+          if (msg) msg.textContent = "Enter an amount to add or withdraw.";
+          return;
+        }
+        try {
+          const saved = await api("/api/emergency-fund/contribute", {
+            method: "POST",
+            json: { amount },
+          });
+          state.emergencyFund = saved;
+          $("#ef-balance").value = Number(saved.balance || 0).toFixed(2);
+          $("#ef-contribute-amount").value = "";
+          if (msg) msg.textContent = "Fund updated.";
+          await refreshDashboard();
+        } catch (ex) {
+          if (msg) msg.textContent = ex.message || "Could not update the fund.";
+        }
+      });
+    }
+    const efCancel = $("#ef-cancel");
+    if (efCancel) efCancel.addEventListener("click", () => closeEmergencyFundModal());
+    const efModal = $("#emergency-fund-modal");
+    if (efModal) {
+      efModal.addEventListener("click", (e) => {
+        if (e.target === efModal) closeEmergencyFundModal();
       });
     }
 

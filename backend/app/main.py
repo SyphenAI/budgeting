@@ -23,6 +23,7 @@ from .models import (
     CardRecurringMark,
     CardTransaction,
     Debt,
+    EmergencyFund,
     Goal,
     GoalSave,
     Household,
@@ -68,6 +69,9 @@ from .schemas import (
     JobPayCreate,
     JobPayOut,
     DemoLoadRequest,
+    EmergencyFundContribute,
+    EmergencyFundOut,
+    EmergencyFundUpdate,
     LoginRequest,
     LoginResponse,
     PayScheduleUpdate,
@@ -1279,6 +1283,119 @@ def _apply_day_balances(
     return running_est, running_actual, delta_est, delta_actual, anchored
 
 
+def _starting_running_balances(
+    db: Session, hh: Household, start: date
+) -> tuple[float, float]:
+    """Cash at the start of `start`, using the last bank-balance anchor if any."""
+    prior_anchor = (
+        db.query(BudgetItem)
+        .filter(
+            BudgetItem.household_id == hh.id,
+            BudgetItem.item_type == "balance",
+            BudgetItem.due_date < start,
+        )
+        .order_by(BudgetItem.due_date.desc(), BudgetItem.id.desc())
+        .first()
+    )
+
+    if prior_anchor:
+        running_actual = float(prior_anchor.amount)
+        mid_items = (
+            db.query(BudgetItem)
+            .filter(
+                BudgetItem.household_id == hh.id,
+                BudgetItem.due_date > prior_anchor.due_date,
+                BudgetItem.due_date < start,
+            )
+            .order_by(BudgetItem.due_date, BudgetItem.id)
+            .all()
+        )
+        for i in mid_items:
+            if i.item_type == "balance":
+                running_actual = float(i.amount)
+            elif i.item_type in ("actual", "paycheck") or (
+                i.item_type == "bill" and i.is_paid
+            ):
+                running_actual += _signed_amount(i)
+        running_est = running_actual
+        for i in mid_items:
+            if i.item_type in ("bill", "estimate") and not (
+                i.item_type == "bill" and i.is_paid
+            ):
+                running_est += _signed_amount(i)
+        return running_est, running_actual
+    start_bal = float(hh.starting_balance)
+    return start_bal, start_bal
+
+
+def planned_month_end_cash(db: Session, hh: Household, year: int, month: int) -> float:
+    """Planned checking cash at month end — same figure as calendar ending_balance_est."""
+    ensure_recurring_through(db, hh.id, year, month, extra_months=2)
+    apply_autopay(db, hh.id)
+    start = date(year, month, 1)
+    last = monthrange(year, month)[1]
+    end = date(year, month, last)
+    running_est, running_actual = _starting_running_balances(db, hh, start)
+    items = (
+        db.query(BudgetItem)
+        .filter(
+            BudgetItem.household_id == hh.id,
+            BudgetItem.due_date >= start,
+            BudgetItem.due_date <= end,
+        )
+        .order_by(BudgetItem.due_date, BudgetItem.id)
+        .all()
+    )
+    by_day: dict[date, list[BudgetItem]] = {}
+    for it in items:
+        by_day.setdefault(it.due_date, []).append(it)
+    for day_n in range(1, last + 1):
+        d = date(year, month, day_n)
+        running_est, running_actual, _, _, _ = _apply_day_balances(
+            by_day.get(d, []), running_est, running_actual
+        )
+    return round(running_est, 2)
+
+
+def _pct_funded(balance: float, target: float) -> float:
+    if target <= 0:
+        return 0.0
+    return round((float(balance) / float(target)) * 100.0, 2)
+
+
+def _emergency_fund_out(row: EmergencyFund) -> EmergencyFundOut:
+    balance = float(row.balance or 0.0)
+    target = float(row.target or 0.0)
+    return EmergencyFundOut(
+        balance=round(balance, 2),
+        target=round(target, 2),
+        monthly_contribution=round(float(row.monthly_contribution or 0.0), 2),
+        deduct_from_eom=bool(row.deduct_from_eom),
+        pct_funded=_pct_funded(balance, target),
+    )
+
+
+def get_or_create_emergency_fund(db: Session, household_id: int) -> EmergencyFund:
+    row = (
+        db.query(EmergencyFund)
+        .filter(EmergencyFund.household_id == household_id)
+        .first()
+    )
+    if row:
+        return row
+    row = EmergencyFund(
+        household_id=household_id,
+        balance=0.0,
+        target=0.0,
+        monthly_contribution=0.0,
+        deduct_from_eom=True,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
 def apply_autopay(db: Session, household_id: int) -> int:
     """Mark auto-pay bills as paid once their due date has arrived."""
     today = date.today()
@@ -1318,49 +1435,7 @@ def calendar(
     last = monthrange(year, month)[1]
     end = date(year, month, last)
 
-    # Include any balance anchors before this month so actual track continues correctly
-    prior_anchor = (
-        db.query(BudgetItem)
-        .filter(
-            BudgetItem.household_id == hh.id,
-            BudgetItem.item_type == "balance",
-            BudgetItem.due_date < start,
-        )
-        .order_by(BudgetItem.due_date.desc(), BudgetItem.id.desc())
-        .first()
-    )
-
-    # Rebuild actual path from last anchor (or household starting balance)
-    if prior_anchor:
-        running_actual = float(prior_anchor.amount)
-        # Apply paycheck/actual/paid bills between anchor and month start
-        mid_items = (
-            db.query(BudgetItem)
-            .filter(
-                BudgetItem.household_id == hh.id,
-                BudgetItem.due_date > prior_anchor.due_date,
-                BudgetItem.due_date < start,
-            )
-            .order_by(BudgetItem.due_date, BudgetItem.id)
-            .all()
-        )
-        for i in mid_items:
-            if i.item_type == "balance":
-                running_actual = float(i.amount)
-            elif i.item_type in ("actual", "paycheck") or (
-                i.item_type == "bill" and i.is_paid
-            ):
-                running_actual += _signed_amount(i)
-        running_est = running_actual  # plan restarts from last known cash if anchored
-        # Still layer planned items after anchor until month start onto est
-        for i in mid_items:
-            if i.item_type in ("bill", "estimate") and not (
-                i.item_type == "bill" and i.is_paid
-            ):
-                running_est += _signed_amount(i)
-    else:
-        running_est = float(hh.starting_balance)
-        running_actual = float(hh.starting_balance)
+    running_est, running_actual = _starting_running_balances(db, hh, start)
 
     items = (
         db.query(BudgetItem)
@@ -1433,6 +1508,8 @@ def metrics(
     year = year or today.year
     month = month or today.month
     hh = get_household(db)
+    ensure_recurring_through(db, hh.id, year, month, extra_months=2)
+    apply_autopay(db, hh.id)
     start = date(year, month, 1)
     end = date(year, month, monthrange(year, month)[1])
     items = (
@@ -1477,6 +1554,12 @@ def metrics(
         by_category[cat] = by_category.get(cat, 0) + float(i.amount)
         by_type[i.item_type] = by_type.get(i.item_type, 0) + float(i.amount)
 
+    ef = get_or_create_emergency_fund(db, hh.id)
+    ef_out = _emergency_fund_out(ef)
+    end_of_month_cash = planned_month_end_cash(db, hh, year, month)
+    reserve = ef_out.monthly_contribution if ef_out.deduct_from_eom else 0.0
+    cash_after_emergency_fund = round(end_of_month_cash - reserve, 2)
+
     return MetricsResponse(
         month_income=round(income, 2),
         month_expenses=round(expenses, 2),
@@ -1488,6 +1571,9 @@ def metrics(
         net=round(income - expenses, 2),
         by_category={k: round(v, 2) for k, v in sorted(by_category.items(), key=lambda x: -x[1])},
         by_type={k: round(v, 2) for k, v in by_type.items()},
+        end_of_month_cash=end_of_month_cash,
+        emergency_fund=ef_out,
+        cash_after_emergency_fund=cash_after_emergency_fund,
     )
 
 
@@ -3104,6 +3190,51 @@ def delete_investment(
     db.delete(row)
     db.commit()
     return {"ok": True}
+
+
+# ── Emergency fund ────────────────────────────────────────────────
+
+@app.get("/api/emergency-fund", response_model=EmergencyFundOut)
+def get_emergency_fund(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    hh = get_household(db)
+    return _emergency_fund_out(get_or_create_emergency_fund(db, hh.id))
+
+
+@app.put("/api/emergency-fund", response_model=EmergencyFundOut)
+def update_emergency_fund(
+    body: EmergencyFundUpdate,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    row = get_or_create_emergency_fund(db, hh.id)
+    row.balance = float(body.balance)
+    row.target = float(body.target)
+    row.monthly_contribution = float(body.monthly_contribution)
+    row.deduct_from_eom = bool(body.deduct_from_eom)
+    db.commit()
+    db.refresh(row)
+    return _emergency_fund_out(row)
+
+
+@app.post("/api/emergency-fund/contribute", response_model=EmergencyFundOut)
+def contribute_emergency_fund(
+    body: EmergencyFundContribute,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    hh = get_household(db)
+    row = get_or_create_emergency_fund(db, hh.id)
+    new_balance = round(float(row.balance or 0.0) + float(body.amount), 2)
+    if new_balance < 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Emergency fund balance cannot go below zero",
+        )
+    row.balance = new_balance
+    db.commit()
+    db.refresh(row)
+    return _emergency_fund_out(row)
 
 
 # ── Snapshot + household people ───────────────────────────────────
